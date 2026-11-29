@@ -135,6 +135,9 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
   // system-prompt replacement; explainer keeps the legacy generic prompt.
   const [scriptMode, setScriptMode] = useState<ScriptMode>("narrative");
   const [source, setSource] = useState("pexels");
+  // Set once the user changes the source — blocks the config hydration from
+  // overwriting an explicit in-session choice.
+  const sourceTouchedRef = useRef(false);
   const [clipDuration, setClipDuration] = useState(4);
   const [concatMode, setConcatMode] = useState<"random" | "sequential">("sequential");
   const [fontSize, setFontSize] = useState(64);
@@ -167,7 +170,14 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
       .catch(() => undefined);
     fetch("/api/mpt/config")
       .then((r) => r.json())
-      .then((j) => setSerperOk(Boolean(j?.webui?.serper_api_key)))
+      .then((j) => {
+        setSerperOk(Boolean(j?.webui?.serper_api_key));
+        // Hydrate the material source from the engine config so the form's
+        // default can never contradict what's actually keyed up. One-shot:
+        // a user's in-session choice wins over a late config load.
+        const cfgSource = j?.config?.video_source;
+        if (cfgSource && !sourceTouchedRef.current) setSource(String(cfgSource));
+      })
       .catch(() => setSerperOk(null));
   }, []);
 
@@ -651,6 +661,8 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
         <DiscoverPanel
           serperOk={serperOk}
           appliedKeyword={appliedIdea?.keyword ?? null}
+          source={source}
+          aspect={aspect}
           onApply={(scored) => {
             // The searchable keyword becomes the topic (drives script seed +
             // footage terms); the hook-title/angle ride along as why-now
@@ -1100,7 +1112,10 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
             <Label>Material source</Label>
             <Select
               value={source}
-              onChange={setSource}
+              onChange={(v) => {
+                sourceTouchedRef.current = true;
+                setSource(v);
+              }}
               options={SOURCES.map((s) => ({ value: s.value, label: s.label }))}
             />
           </div>

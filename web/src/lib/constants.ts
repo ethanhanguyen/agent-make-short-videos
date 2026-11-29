@@ -151,3 +151,17 @@ export const CONTEXT_HINT_MAX_CHARS = 400;
  *  count matters, never the clips themselves. */
 export const FOOTAGE_PROBE_PER_PAGE = 1;
 export const FOOTAGE_PROBE_TIMEOUT_MS = 10_000;
+/** Coverr returns no total count — only a hits array capped by page_size.
+ *  A handful of hits is enough to distinguish "has clips" from "empty". */
+export const FOOTAGE_PROBE_COVERR_PAGE_SIZE = 6;
+
+/** Human labels for stock material sources (preflight + error hints). */
+export const SOURCE_LABELS: Record<string, string> = {
+  pexels: "Pexels",
+  pixabay: "Pixabay",
+  coverr: "Coverr",
+};
+/** The engine reads config.toml once at startup — a freshly added key is not
+ *  visible to a running engine until restart (web config route states this). */
+export const ENGINE_RESTART_NOTE =
+  "the engine reads its config at startup — run ./dev.sh after adding a key";

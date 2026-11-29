@@ -218,8 +218,50 @@ export async function resolveLlmEndpoint(): Promise<LlmEndpoint | null> {
   }
 }
 
-/** Settings-driven validation used for health/preflight badges. */
-export async function configBadges(): Promise<
+/**
+ * Key status for a material source — the single source of truth consumed by
+ * the submit preflight, the footage probe, and the settings badges, so all
+ * three can never disagree about which source is usable.
+ */
+export interface SourceKeyStatus {
+  ok: boolean;
+  /** False only for the three stock sources the UI offers (others ungated). */
+  gated: boolean;
+  keyPresent: boolean;
+  /** First configured alternative stock source, if any. */
+  alternative: string | null;
+}
+
+const SOURCE_KEY_FIELDS: Record<string, string> = {
+  pexels: "pexels_api_keys",
+  pixabay: "pixabay_api_keys",
+  coverr: "coverr_api_keys",
+};
+
+type StockKeyField = "pexels_api_keys" | "pixabay_api_keys" | "coverr_api_keys";
+
+/** Pure core — tests drive it without touching config.toml. */
+export function sourceKeyStatusFrom(
+  cfg: Pick<EngineConfigView, StockKeyField>,
+  source: string,
+): SourceKeyStatus {
+  const field = SOURCE_KEY_FIELDS[source];
+  if (!field) return { ok: true, gated: false, keyPresent: false, alternative: null };
+  const keyPresent = ((cfg[field as StockKeyField] as string | undefined) ?? "").trim().length > 0;
+  const alternative =
+    Object.keys(SOURCE_KEY_FIELDS).find(
+      (s) =>
+        s !== source &&
+        ((cfg[SOURCE_KEY_FIELDS[s] as StockKeyField] as string | undefined) ?? "").trim().length > 0,
+    ) ?? null;
+  return { ok: keyPresent, gated: true, keyPresent, alternative };
+}
+
+export async function sourceKeyStatus(source: string): Promise<SourceKeyStatus> {
+  return sourceKeyStatusFrom(await readEngineConfig(), source);
+}
+
+/** Settings-driven validation used for health/preflight badges. */export async function configBadges(): Promise<
   { name: string; ok: boolean; hint: string }[]
 > {
   const cfg = await readEngineConfig();

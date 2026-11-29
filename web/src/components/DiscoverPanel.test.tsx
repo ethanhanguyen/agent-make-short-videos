@@ -2,7 +2,6 @@ import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, cleanup } from "@testing-library/react";
 import { DiscoverPanel } from "./DiscoverPanel";
 import type { ScoredIdea } from "@/lib/discovery";
-
 const idea = (over: Partial<ScoredIdea> = {}): ScoredIdea => ({
   idea: {
     subject: "DeepSeek V4: 90% of quality for less?",
@@ -21,6 +20,7 @@ const idea = (over: Partial<ScoredIdea> = {}): ScoredIdea => ({
   },
   footage: "ok",
   footageClips: 12,
+  footageAlt: null,
   covered: false,
   ...over,
 });
@@ -34,7 +34,10 @@ afterEach(cleanup);
 
 describe("DiscoverPanel", () => {
   it("shows the Serper-missing alert with a settings fix link", () => {
-    render(<DiscoverPanel serperOk={false} appliedKeyword={null} onApply={() => {}} />);
+    render(<DiscoverPanel serperOk={false} appliedKeyword={null}
+        source="pexels"
+        aspect="9:16"
+        onApply={() => {}} />);
     expect(screen.getByText(/Serper API key/)).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /Fix in Settings/ })).toHaveAttribute(
       "href",
@@ -52,7 +55,10 @@ describe("DiscoverPanel", () => {
         asOf: "2026-11-28T12:00:00Z",
       }),
     );
-    render(<DiscoverPanel serperOk={true} appliedKeyword={null} onApply={() => {}} />);
+    render(<DiscoverPanel serperOk={true} appliedKeyword={null}
+        source="pexels"
+        aspect="9:16"
+        onApply={() => {}} />);
     expect(screen.getAllByText("DeepSeek V4: 90% of quality for less?").length).toBeGreaterThan(0);
     expect(screen.getAllByText("deepseek v4 pricing").length).toBeGreaterThan(0);
     expect(screen.getAllByText(/stock clips/).length).toBeGreaterThan(0);
@@ -65,7 +71,10 @@ describe("DiscoverPanel", () => {
       "discover:last-v1",
       JSON.stringify({ ideas: [idea()], degraded: [], asOf: "" }),
     );
-    render(<DiscoverPanel serperOk={true} appliedKeyword={null} onApply={() => {}} />);
+    render(<DiscoverPanel serperOk={true} appliedKeyword={null}
+        source="pexels"
+        aspect="9:16"
+        onApply={() => {}} />);
     const toggle = screen.getByRole("button", { name: /Evidence/ });
     expect(screen.queryByText("Cost-per-task breakdown")).not.toBeInTheDocument();
     fireEvent.click(toggle);
@@ -81,7 +90,13 @@ describe("DiscoverPanel", () => {
       JSON.stringify({ ideas: [idea()], degraded: [], asOf: "" }),
     );
     const onApply = vi.fn();
-    render(<DiscoverPanel serperOk={true} appliedKeyword={null} onApply={onApply} />);
+    render(<DiscoverPanel
+        serperOk={true}
+        appliedKeyword={null}
+        source="pexels"
+        aspect="9:16"
+        onApply={onApply}
+      />);
     fireEvent.click(screen.getByText("Use this topic →"));
     expect(onApply).toHaveBeenCalledTimes(1);
     expect(onApply.mock.calls[0][0].idea.keyword).toBe("deepseek v4 pricing");
@@ -97,7 +112,10 @@ describe("DiscoverPanel", () => {
       }),
     );
     render(
-      <DiscoverPanel serperOk={true} appliedKeyword="deepseek v4 pricing" onApply={() => {}} />,
+      <DiscoverPanel serperOk={true} appliedKeyword="deepseek v4 pricing"
+        source="pexels"
+        aspect="9:16"
+        onApply={() => {}} />,
     );
     expect(screen.getByText("Applied")).toBeInTheDocument();
     expect(screen.getByText(/Partial signals: news headlines, footage probe failed/)).toBeInTheDocument();
@@ -108,13 +126,42 @@ describe("DiscoverPanel", () => {
       "discover:last-v1",
       JSON.stringify({ ideas: [], degraded: [], asOf: "" }),
     );
-    render(<DiscoverPanel serperOk={true} appliedKeyword={null} onApply={() => {}} />);
+    render(<DiscoverPanel serperOk={true} appliedKeyword={null}
+        source="pexels"
+        aspect="9:16"
+        onApply={() => {}} />);
     expect(screen.getByText(/No ideas surfaced/)).toBeInTheDocument();
+  });
+
+  it("shows the source-key-missing badge as a settings link when probing was skipped", () => {
+    localStorage.setItem(
+      "discover:last-v1",
+      JSON.stringify({
+        ideas: [idea({ footage: "nokey" })],
+        degraded: ["source_key"],
+        asOf: "",
+      }),
+    );
+    render(
+      <DiscoverPanel
+        serperOk={true}
+        appliedKeyword={null}
+        source="pexels"
+        aspect="9:16"
+        onApply={() => {}}
+      />,
+    );
+    const badge = screen.getByText("⚠ source key missing");
+    expect(badge.closest("a")).toHaveAttribute("href", "/settings");
+    expect(screen.getByText(/Partial signals: material source key failed/)).toBeInTheDocument();
   });
 
   it("discards corrupted localStorage state instead of crashing", () => {
     localStorage.setItem("discover:last-v1", "{not json");
-    render(<DiscoverPanel serperOk={true} appliedKeyword={null} onApply={() => {}} />);
+    render(<DiscoverPanel serperOk={true} appliedKeyword={null}
+        source="pexels"
+        aspect="9:16"
+        onApply={() => {}} />);
     expect(screen.queryByText(/Use this topic/)).not.toBeInTheDocument();
     expect(localStorage.getItem("discover:last-v1")).toBeNull();
   });

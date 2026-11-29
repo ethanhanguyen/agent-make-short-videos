@@ -8,6 +8,7 @@ import {
   type TaskStatus,
 } from "@/lib/mpt";
 import { WARNING_LABELS } from "@/lib/constants";
+import { describeTaskError } from "@/lib/taskErrors";
 import { Badge, Button, Spinner } from "./ui";
 
 type Phase = "running" | "done" | "failed" | "lost";
@@ -190,7 +191,21 @@ export function TaskCard({
             {task?.error ?? "Unknown engine error"}
           </div>
           <div className="mt-1 flex items-center gap-3 text-[11px] text-muted">
-            <span>Check Settings → the service badge for the failed stage, then resubmit.</span>
+            <span>
+              {(() => {
+                const hint = describeTaskError(task?.error ?? "", task?.failed_stage);
+                return (
+                  <>
+                    {hint.message}{" "}
+                    {hint.action && (
+                      <a href={hint.action.href} className="underline">
+                        {hint.action.label} →
+                      </a>
+                    )}
+                  </>
+                );
+              })()}
+            </span>
             <a
               href={`/?edit=${taskId}`}
               title="Open this task's script and terms in the co-pilot — fix and re-render"

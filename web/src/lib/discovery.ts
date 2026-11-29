@@ -35,7 +35,7 @@ export interface DiscoveryIdea {
   sources?: string[];
 }
 
-export type FootageState = "unknown" | "ok" | "empty";
+export type FootageState = "unknown" | "ok" | "empty" | "nokey";
 
 /** A ranked, evidence-backed candidate the UI can render without a single
  *  clamped line: every string here is shown in full on expand. */
@@ -55,6 +55,9 @@ export interface ScoredIdea {
   };
   footage: FootageState;
   footageClips: number;
+  /** When the selected source came up empty but another configured source
+   *  has clips — the UI surfaces it as a switch suggestion. */
+  footageAlt: { source: string; clips: number } | null;
   /** True when a previously submitted task already covers this topic. */
   covered: boolean;
 }
@@ -198,6 +201,7 @@ export function scoreIdeas(
       },
       footage: "unknown" as FootageState,
       footageClips: 0,
+      footageAlt: null,
       covered: isCovered(idea.keyword, coveredSubjects),
     } satisfies ScoredIdea;
   });

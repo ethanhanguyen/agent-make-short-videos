@@ -16,6 +16,7 @@ import {
   describeHelperError,
 } from "@/components/ui";
 import type { ScoredIdea } from "@/lib/discovery";
+import { SOURCE_LABELS } from "@/lib/constants";
 
 /** Local persistence of the last discovery session: a reload must not throw
  *  away a ranked list the user paid Serper queries for. */
@@ -32,6 +33,8 @@ const DEGRADED_LABELS: Record<string, string> = {
   related_searches: "related searches",
   autocomplete: "autocomplete",
   footage: "footage probe",
+  footage_alt: "alternate-source probe",
+  source_key: "material source key",
 };
 
 function scoreTone(score: number): "ok" | "neutral" | "warn" {
@@ -44,19 +47,43 @@ function FootageBadge({ idea }: { idea: ScoredIdea }) {
   if (idea.footage === "ok")
     return <Badge tone="ok">✓ {idea.footageClips}+ stock clips</Badge>;
   if (idea.footage === "empty")
-    return <Badge tone="warn">⚠ 0 stock clips</Badge>;
+    return (
+      <span className="inline-flex items-center gap-1">
+        <Badge tone="warn">⚠ 0 stock clips</Badge>
+        {idea.footageAlt && (
+          <Badge tone="accent">
+            ✓ {idea.footageAlt.clips}+ on {SOURCE_LABELS[idea.footageAlt.source] ?? idea.footageAlt.source} — switch source
+          </Badge>
+        )}
+      </span>
+    );
+  if (idea.footage === "nokey")
+    return (
+      <a
+        href="/settings"
+        className="inline-flex items-center rounded-md border border-warn/30 bg-warn/10 px-2 py-0.5 text-[11px] font-medium text-warn hover:underline"
+        title="Add the key in Settings, then re-run discovery"
+      >
+        ⚠ source key missing
+      </a>
+    );
   return <Badge>footage unverified</Badge>;
 }
 
 export function DiscoverPanel({
   serperOk,
   appliedKeyword,
+  source,
+  aspect,
   onApply,
 }: {
   /** null = health check still loading; false = key missing (alert + fix). */
   serperOk: boolean | null;
   /** Keyword currently applied to the topic field (highlights its card). */
   appliedKeyword: string | null;
+  /** The material source the submit will use — probes mirror it. */
+  source: string;
+  aspect: string;
   onApply: (idea: ScoredIdea) => void;
 }) {
   const [niche, setNiche] = useState("");
@@ -83,7 +110,7 @@ export function DiscoverPanel({
       const r = await fetch("/api/mpt/research", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ niche }),
+        body: JSON.stringify({ niche, source, aspect }),
       });
       const json = await r.json();
       if (json.error) {

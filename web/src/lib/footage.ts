@@ -1,12 +1,23 @@
-// Footage feasibility probe: check a keyword against Pexels *before* any
-// generation spend. Uses the same Pexels key the engine renders with
-// (config.toml), so "probe says ok" predicts "materials stage finds clips".
-// Free API — no ledger entry, but every failure is logged, never swallowed.
+// Footage feasibility probe: check a keyword against the *selected* stock
+// source BEFORE any generation spend. Endpoint shapes mirror the engine's
+// own clients (engine/app/services/material.py) so "probe says ok" predicts
+// "materials stage finds clips" — including the aspect filter, which the
+// engine applies too (Pexels `orientation`, Coverr `is_vertical`).
+// Free APIs — no ledger entries, but every failure is logged, never swallowed.
 
-import { FOOTAGE_PROBE_PER_PAGE, FOOTAGE_PROBE_TIMEOUT_MS } from "./constants";
+import {
+  FOOTAGE_PROBE_COVERR_PAGE_SIZE,
+  FOOTAGE_PROBE_PER_PAGE,
+  FOOTAGE_PROBE_TIMEOUT_MS,
+} from "./constants";
 import type { FootageState } from "./discovery";
 
+export type ProbeSource = "pexels" | "pixabay" | "coverr";
+export type ProbeAspect = "9:16" | "16:9" | "1:1";
+
 const PEXELS_VIDEO_SEARCH_URL = "https://api.pexels.com/videos/search";
+const PIXABAY_VIDEOS_URL = "https://pixabay.com/api/videos/";
+const COVERR_VIDEOS_URL = "https://api.coverr.co/videos";
 
 export interface FootageProbeResult {
   state: FootageState;
@@ -19,47 +30,91 @@ export interface PexelsVideoSearchResponse {
   videos?: unknown[];
 }
 
-/** One keyword → clip count. Timeout-bounded; network errors throw so the
- *  caller can degrade loudly instead of guessing. */
-export async function probePexels(
+export interface PixabayVideosResponse {
+  totalHits?: number;
+  hits?: unknown[];
+}
+
+export interface CoverrVideosResponse {
+  hits?: unknown[];
+}
+
+/** Aspect → query filter, mirroring engine parity: Pexels accepts
+ *  portrait/landscape; square crops either so no filter (material.py:434).
+ *  Coverr filters server-side with is_vertical (material.py:711). */
+function pexelsOrientation(aspect: ProbeAspect): string | null {
+  if (aspect === "9:16") return "portrait";
+  if (aspect === "16:9") return "landscape";
+  return null; // square: engine crops either orientation
+}
+
+/** One keyword → clip count from the given source. Timeout-bounded; network
+ *  errors throw so the caller can degrade loudly instead of guessing. */
+export async function probeSource(
   term: string,
+  source: ProbeSource,
   apiKey: string,
+  aspect: ProbeAspect = "9:16",
   timeoutMs: number = FOOTAGE_PROBE_TIMEOUT_MS,
 ): Promise<FootageProbeResult> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let url: string;
+  const init: RequestInit = { signal: controller.signal, headers: {} };
+  if (source === "pexels") {
+    const orientation = pexelsOrientation(aspect);
+    url = `${PEXELS_VIDEO_SEARCH_URL}?query=${encodeURIComponent(term)}&per_page=${FOOTAGE_PROBE_PER_PAGE}${orientation ? `&orientation=${orientation}` : ""}`;
+    init.headers = { Authorization: apiKey };
+  } else if (source === "pixabay") {
+    // Engine parity: key as query param (material.py:548). Note: pixabay may
+    // answer with a Cloudflare challenge — non-JSON throws, caller degrades.
+    url = `${PIXABAY_VIDEOS_URL}?key=${encodeURIComponent(apiKey)}&q=${encodeURIComponent(term)}&per_page=${FOOTAGE_PROBE_PER_PAGE}`;
+  } else {
+    const filter = aspect === "9:16" ? "&filter=is_vertical:true" : aspect === "16:9" ? "&filter=is_vertical:false" : "";
+    url = `${COVERR_VIDEOS_URL}?query=${encodeURIComponent(term)}&page_size=${FOOTAGE_PROBE_COVERR_PAGE_SIZE}&urls=true&sort=popular${filter}`;
+    init.headers = { Authorization: `Bearer ${apiKey}` };
+  }
   try {
-    const url = `${PEXELS_VIDEO_SEARCH_URL}?query=${encodeURIComponent(term)}&per_page=${FOOTAGE_PROBE_PER_PAGE}`;
-    const res = await fetch(url, {
-      headers: { Authorization: apiKey },
-      signal: controller.signal,
-    });
+    const res = await fetch(url, init);
     if (!res.ok) {
-      throw new Error(`Pexels returned ${res.status}`);
+      throw new Error(`${source} returned ${res.status}`);
     }
-    const json = (await res.json()) as PexelsVideoSearchResponse;
-    const clips = Math.max(
-      json.total_results ?? 0,
-      Array.isArray(json.videos) ? json.videos.length : 0,
-    );
+    const json = (await res.json()) as
+      | PexelsVideoSearchResponse
+      | PixabayVideosResponse
+      | CoverrVideosResponse;
+    let clips = 0;
+    if (source === "pexels") {
+      const j = json as PexelsVideoSearchResponse;
+      clips = Math.max(j.total_results ?? 0, Array.isArray(j.videos) ? j.videos.length : 0);
+    } else if (source === "pixabay") {
+      const j = json as PixabayVideosResponse;
+      clips = Math.max(j.totalHits ?? 0, Array.isArray(j.hits) ? j.hits.length : 0);
+    } else {
+      const j = json as CoverrVideosResponse;
+      clips = Array.isArray(j.hits) ? j.hits.length : 0;
+    }
     return { state: clips > 0 ? "ok" : "empty", clips, term };
   } finally {
     clearTimeout(timer);
   }
 }
 
-/** Probe every idea's keyword in parallel. Any failure degrades that idea to
- *  "unknown" and is reported — the flow itself never fails on a probe. */
+/** Probe every idea's keyword in parallel against one source. Any failure
+ *  degrades that idea to "unknown" and is reported — the flow itself never
+ *  fails on a probe. */
 export async function probeIdeas(
   keywords: string[],
+  source: ProbeSource,
   apiKey: string,
+  aspect: ProbeAspect = "9:16",
 ): Promise<{ probes: Map<string, FootageProbeResult>; failures: string[] }> {
   const probes = new Map<string, FootageProbeResult>();
   const failures: string[] = [];
   await Promise.all(
     keywords.map(async (term) => {
       try {
-        probes.set(term, await probePexels(term, apiKey));
+        probes.set(term, await probeSource(term, source, apiKey, aspect));
       } catch (err) {
         failures.push(term);
         // Logged by the caller (route) with the error detail — here we only

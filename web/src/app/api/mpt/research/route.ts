@@ -1,9 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { discover } from "@/lib/serper";
 import { scoreIdeas, type ScoredIdea } from "@/lib/discovery";
-import { probeIdeas } from "@/lib/footage";
+import { probeIdeas, type ProbeAspect, type ProbeSource } from "@/lib/footage";
+import { readEngineConfig, sourceKeyStatus } from "@/lib/config";
 import { readTaskIndex } from "@/lib/tasksIndex";
-import { readEngineConfig } from "@/lib/config";
 import { logActivity } from "@/lib/activity";
 
 export const dynamic = "force-dynamic";
@@ -11,14 +11,15 @@ export const dynamic = "force-dynamic";
 /**
  * Trending topic discovery, ranked-bets edition:
  * Serper signals → LLM ideas (keyword + cited evidence) → measured scores →
- * Pexels footage probe → covered flags from the task index. Every degradation
- * is reported (degraded[]), every step is logged; nothing fails silently.
+ * footage probe on the *selected* material source → covered flags from the
+ * task index. Every degradation is reported (degraded[]), every step is
+ * logged; nothing fails silently.
  */
 export async function POST(req: NextRequest) {
   const started = Date.now();
   let niche = "";
   try {
-    const body = (await req.json()) as { niche?: string };
+    const body = (await req.json()) as { niche?: string; source?: string; aspect?: string };
     niche = body.niche ?? "";
     if (!niche?.trim()) {
       return NextResponse.json({ error: "niche is required" }, { status: 400 });
@@ -29,19 +30,74 @@ export async function POST(req: NextRequest) {
     const coveredSubjects = Object.values(await readTaskIndex()).map((t) => t.subject);
     const scored: ScoredIdea[] = scoreIdeas(run.ideas, run.signals, coveredSubjects);
 
-    // Footage feasibility for every idea (free API). No key → all ideas stay
-    // "unknown" and the UI says so; per-idea probe failures degrade loudly.
-    const pexelsKey = (await readEngineConfig()).pexels_api_keys.split(",")[0]?.trim() ?? "";
-    if (pexelsKey) {
+    // Footage feasibility against the source the submit will actually use:
+    // the caller's selection, else the engine config default. No key → all
+    // ideas get "nokey" (a distinct badge, not a silent "unknown").
+    const cfg = await readEngineConfig();
+    const source = (
+      ["pexels", "pixabay", "coverr"].includes(String(body.source))
+        ? String(body.source)
+        : cfg.video_source
+    ) as ProbeSource;
+    const aspect = (["9:16", "16:9", "1:1"].includes(String(body.aspect))
+      ? String(body.aspect)
+      : "9:16") as ProbeAspect;
+    const status = await sourceKeyStatus(source);
+    if (!status.keyPresent) {
+      for (const s of scored) s.footage = "nokey";
+      run.degraded.push("source_key");
+      await logActivity({
+        kind: "probe",
+        input: niche.slice(0, 120),
+        ok: false,
+        ms: Date.now() - started,
+        error: `footage probe skipped: material source "${source}" has no API key configured`,
+        meta: { source, ideas: scored.length },
+      });
+    } else {
+      const apiKey = (cfg[`${source}_api_keys` as keyof typeof cfg] as string)
+        .split(",")[0]
+        ?.trim() ?? "";
       const { probes, failures } = await probeIdeas(
         scored.map((s) => s.idea.keyword),
-        pexelsKey,
+        source,
+        apiKey,
+        aspect,
       );
       for (const s of scored) {
         const p = probes.get(s.idea.keyword);
         if (p) {
           s.footage = p.state;
           s.footageClips = p.clips;
+        }
+      }
+      // Cross-source fallback: live evidence showed a keyed source can still
+      // have ZERO clips for a niche (coverr: "long lasting nail polish" →
+      // 0 vertical hits). When the selected source is empty and another stock
+      // source is configured, probe it so the UI can suggest the switch
+      // before any render spend.
+      const emptyIdeas = scored.filter((s) => s.footage === "empty");
+      if (status.alternative) {
+        const altSource = status.alternative as ProbeSource;
+        const altKey = (cfg[`${altSource}_api_keys` as keyof typeof cfg] as string)
+          .split(",")[0]
+          ?.trim() ?? "";
+        if (altKey && emptyIdeas.length > 0) {
+          const alt = await probeIdeas(
+            emptyIdeas.map((s) => s.idea.keyword),
+            altSource,
+            altKey,
+            aspect,
+          );
+          for (const s of emptyIdeas) {
+            const p = alt.probes.get(s.idea.keyword);
+            if (p && p.state === "ok") {
+              s.footageAlt = { source: altSource, clips: p.clips };
+            }
+          }
+          if (alt.failures.length > 0) {
+            run.degraded.push("footage_alt");
+          }
         }
       }
       if (failures.length > 0) {
@@ -51,8 +107,8 @@ export async function POST(req: NextRequest) {
           input: niche.slice(0, 120),
           ok: false,
           ms: Date.now() - started,
-          error: `footage probe failed for ${failures.length}/${scored.length} ideas`,
-          meta: { failed_terms: failures.join(" | ").slice(0, 200) },
+          error: `footage probe failed for ${failures.length}/${scored.length} ideas on ${source}`,
+          meta: { source, failed_terms: failures.join(" | ").slice(0, 200) },
         });
       }
     }
@@ -65,7 +121,8 @@ export async function POST(req: NextRequest) {
       meta: {
         ideas: scored.length,
         degraded: run.degraded.join(",") || "none",
-        probes: scored.filter((s) => s.footage !== "unknown").length,
+        source,
+        probes: scored.filter((s) => s.footage === "ok" || s.footage === "empty").length,
         covered: scored.filter((s) => s.covered).length,
         signals_news: run.signals.news.length,
         signals_queries: run.signals.autocomplete.length + run.signals.related.length,
@@ -74,6 +131,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({
       ideas: scored,
       degraded: run.degraded,
+      source,
       asOf: new Date().toISOString(),
     });
   } catch (err) {

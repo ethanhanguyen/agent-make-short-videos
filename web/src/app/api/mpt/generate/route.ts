@@ -3,7 +3,8 @@ import { mpt, type GenerateTaskRequest } from "@/lib/mpt";
 import { readPricing, record } from "@/lib/costServer";
 import { estimateTaskCost, formatCost } from "@/lib/cost";
 import { estimateNarrationSeconds, resolveVoiceProvider } from "@/lib/narration";
-import { resolveLlmEndpoint } from "@/lib/config";
+import { resolveLlmEndpoint, sourceKeyStatus } from "@/lib/config";
+import { SOURCE_LABELS, ENGINE_RESTART_NOTE } from "@/lib/constants";
 import { recordTask } from "@/lib/tasksIndex";
 import { logActivity } from "@/lib/activity";
 
@@ -108,6 +109,33 @@ export async function POST(req: NextRequest) {
       ...(body.video_script_prompt ? { video_script_prompt: String(body.video_script_prompt) } : {}),
       match_materials_to_script: match,
     };
+
+    // Material-source preflight: the task-level video_source OVERRIDES the
+    // engine's config default (engine/app/services/task.py reads the task
+    // param), so a keyless selection would only die at the materials stage,
+    // after script+voiceover work. Fail here instead, in seconds, with a
+    // named fix. Non-stock sources (AI generation, local) are ungated —
+    // their cost accidents are handled by the pricing/settings gate.
+    const requestedSource = String(body.video_source ?? "");
+    if (requestedSource) {
+      const status = await sourceKeyStatus(requestedSource);
+      if (!status.ok) {
+        const label = SOURCE_LABELS[requestedSource] ?? requestedSource;
+        const alt = status.alternative
+          ? ` — or switch the material source to ${SOURCE_LABELS[status.alternative] ?? status.alternative}, which is configured`
+          : "";
+        const message = `${label} API key is not configured. Add it in Settings${alt}. (${ENGINE_RESTART_NOTE}.)`;
+        await logActivity({
+          kind: "generate",
+          input: subject.slice(0, 120),
+          ok: false,
+          ms: Date.now() - started,
+          error: `preflight: ${message}`,
+          meta: { source: requestedSource, preflight: "material_source" },
+        });
+        return NextResponse.json({ error: message }, { status: 400 });
+      }
+    }
 
     // Pre-flight cost estimate + accrual record
     const pricing = await readPricing();

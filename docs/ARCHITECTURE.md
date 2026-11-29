@@ -93,7 +93,7 @@ last 100 lines). Errors surface inline per card with a fix action
 | # | Failure | Detection | Behavior |
 |---|---|---|---|
 | 1 | Missing/invalid LLM key | preflight dry-run at submit; config badges | seconds-level failure, actionable hint, not a wasted render |
-| 2 | Footage source key missing / 0 results | task fails at `materials` stage | error card names the stage; fix via Settings or broader terms |
+| 2 | Footage source key missing / 0 results | task fails at `materials` stage | preflight rejects a keyless stock source at submit (400, named fix + configured alternative); discovery's footage probe (source- and aspect-aware) surfaces 0-clip topics before commit and suggests a configured alternative when the selected source is empty; error card maps `failed to download video materials from <source>` to a key fix |
 | 3 | TTS network blip | task fails at `voiceover` | retry; custom-audio upload as escape hatch (API-supported) |
 | 4 | Engine restarted mid-task | poll returns 410 via proxy | "record lost" state; artifacts may still exist on disk |
 | 5 | Queue full (`max_concurrent_tasks`) | proxy maps to 429 | "engine busy" message, resubmit |
