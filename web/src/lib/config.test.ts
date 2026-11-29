@@ -1,14 +1,23 @@
 import { describe, expect, it } from "vitest";
 import { sourceKeyStatusFrom } from "./config";
 
-const cfg = (over: Partial<Record<"pexels_api_keys" | "pixabay_api_keys" | "coverr_api_keys", string>> = {}) => ({
+const cfg = (over: Partial<Record<"pexels_api_keys" | "pixabay_api_keys" | "coverr_api_keys" | "ofox_api_key", string>> = {}) => ({
   pexels_api_keys: "",
   pixabay_api_keys: "",
   coverr_api_keys: "",
+  ofox_api_key: "",
   ...over,
 });
 
 describe("sourceKeyStatusFrom", () => {
+  it("gates the ofox source on its (singular) key field", () => {
+    expect(sourceKeyStatusFrom(cfg({ ofox_api_key: "sk-of-x" }), "ofox").ok).toBe(true);
+    const missing = sourceKeyStatusFrom(cfg({ pixabay_api_keys: "k" }), "ofox");
+    expect(missing.ok).toBe(false);
+    expect(missing.gated).toBe(true);
+    expect(missing.alternative).toBe("pixabay");
+  });
+
   it("fails a stock source with an empty key and names the configured alternative", () => {
     const s = sourceKeyStatusFrom(cfg({ coverr_api_keys: "ck" }), "pexels");
     expect(s).toEqual({ ok: false, gated: true, keyPresent: false, alternative: "coverr" });

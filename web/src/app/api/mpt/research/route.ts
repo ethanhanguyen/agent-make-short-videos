@@ -30,12 +30,13 @@ export async function POST(req: NextRequest) {
     const coveredSubjects = Object.values(await readTaskIndex()).map((t) => t.subject);
     const scored: ScoredIdea[] = scoreIdeas(run.ideas, run.signals, coveredSubjects);
 
-    // Footage feasibility against the source the submit will actually use:
-    // the caller's selection, else the engine config default. No key → all
-    // ideas get "nokey" (a distinct badge, not a silent "unknown").
+    // Footage feasibility: only stock sources can be probed — every keyword
+    // generates on AI sources (no "0 clips" failure mode), so ideas are
+    // marked "gen" and the pre-submit cost estimate is the real gate. The
+    // caller's selection wins; else the engine config default.
     const cfg = await readEngineConfig();
     const source = (
-      ["pexels", "pixabay", "coverr"].includes(String(body.source))
+      ["pexels", "pixabay", "coverr", "ofox"].includes(String(body.source))
         ? String(body.source)
         : cfg.video_source
     ) as ProbeSource;
@@ -43,7 +44,22 @@ export async function POST(req: NextRequest) {
       ? String(body.aspect)
       : "9:16") as ProbeAspect;
     const status = await sourceKeyStatus(source);
-    if (!status.keyPresent) {
+    if (source === "ofox") {
+      if (!status.keyPresent) {
+        for (const s of scored) s.footage = "nokey";
+        run.degraded.push("source_key");
+        await logActivity({
+          kind: "probe",
+          input: niche.slice(0, 120),
+          ok: false,
+          ms: Date.now() - started,
+          error: `footage probe skipped: material source "${source}" has no API key configured`,
+          meta: { source, ideas: scored.length },
+        });
+      } else {
+        for (const s of scored) s.footage = "gen";
+      }
+    } else if (!status.keyPresent) {
       for (const s of scored) s.footage = "nokey";
       run.degraded.push("source_key");
       await logActivity({

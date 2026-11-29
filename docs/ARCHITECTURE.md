@@ -100,6 +100,6 @@ last 100 lines). Errors surface inline per card with a fix action
 | 6 | FFmpeg stall | `ffmpeg_concat_timeout_seconds` in engine config | task fails instead of hanging at 50% |
 | 7 | Whisper memory/model surprise | subtitle provider setting | default `edge` (free, local); whisper opt-in with warning |
 | 8 | Script in wrong language / too long | co-pilot duration estimate + edit gate | fix before render, not after |
-| 9 | Cost accidents on AI-generation sources | settings gate | paid sources are never defaults; stock sources are |
+| 9 | Cost accidents on AI-generation sources | settings gate | paid sources are never defaults; stock sources are. OFox (text-to-video) is selectable with a model-preset selector that writes model + duration bounds + resolution as one atomic patch (mismatched pairs = guaranteed-failed paid tasks); the pre-submit estimate uses measured per-second rates (pricing.json, source + date recorded) |
 | 10 | Serper absent/down | graceful degradation | Discover shows a "Serper key missing" warning + Settings link; core flow unaffected |
 | 11 | Engine upstream drift | engine pinned to a release tag | bump deliberately; proxy types mirror the pinned schema |

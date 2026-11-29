@@ -14,7 +14,7 @@ import {
 } from "./constants";
 import type { FootageState } from "./discovery";
 
-export type ProbeSource = "pexels" | "pixabay" | "coverr";
+export type ProbeSource = "pexels" | "pixabay" | "coverr" | "ofox";
 export type ProbeAspect = "9:16" | "16:9" | "1:1";
 
 const PEXELS_VIDEO_SEARCH_URL = "https://api.pexels.com/videos/search";
@@ -62,7 +62,9 @@ function qualifiesOrientation(w: number, h: number, aspect: ProbeAspect): boolea
 }
 
 /** One keyword → clip count from the given source. Timeout-bounded; network
- *  errors throw so the caller can degrade loudly instead of guessing. */
+ *  errors throw so the caller can degrade loudly instead of guessing.
+ *  "ofox" is AI generation (no searchable library) — the research route
+ *  never probes it; a direct call is a programming error and throws. */
 export async function probeSource(
   term: string,
   source: ProbeSource,
@@ -70,6 +72,9 @@ export async function probeSource(
   aspect: ProbeAspect = "9:16",
   timeoutMs: number = FOOTAGE_PROBE_TIMEOUT_MS,
 ): Promise<FootageProbeResult> {
+  if (source === "ofox") {
+    throw new Error("ofox generates footage on demand — probing is not applicable");
+  }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   let url: string;

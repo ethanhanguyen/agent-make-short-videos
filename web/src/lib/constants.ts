@@ -171,11 +171,12 @@ export const ASPECT_RESOLUTIONS: Record<string, { w: number; h: number }> = {
   "1:1": { w: 1080, h: 1080 },
 };
 
-/** Human labels for stock material sources (preflight + error hints). */
+/** Human labels for material sources (preflight + error hints). */
 export const SOURCE_LABELS: Record<string, string> = {
   pexels: "Pexels",
   pixabay: "Pixabay",
   coverr: "Coverr",
+  ofox: "OFox AI",
 };
 /** The engine reads config.toml once at startup — a freshly added key is not
  *  visible to a running engine until restart (web config route states this). */

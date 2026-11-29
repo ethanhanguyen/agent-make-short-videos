@@ -198,6 +198,24 @@ describe("DiscoverPanel", () => {
     vi.unstubAllGlobals();
   });
 
+  it("shows the AI-generated badge when the source is ofox", () => {
+    localStorage.setItem(
+      "discover:last-v1",
+      JSON.stringify({ ideas: [idea({ footage: "gen" as never })], degraded: [], asOf: "" }),
+    );
+    render(
+      <DiscoverPanel
+        serperOk={true}
+        appliedKeyword={null}
+        source="ofox"
+        aspect="9:16"
+        onApply={() => {}}
+      />,
+    );
+    expect(screen.getByText("✦ AI-generated")).toBeInTheDocument();
+    expect(screen.queryByText(/stock clips/)).not.toBeInTheDocument();
+  });
+
   it("discards corrupted localStorage state instead of crashing", () => {
     localStorage.setItem("discover:last-v1", "{not json");
     render(<DiscoverPanel serperOk={true} appliedKeyword={null}

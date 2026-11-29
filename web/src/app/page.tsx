@@ -51,6 +51,7 @@ const ASPECTS: { value: VideoAspect; label: string }[] = [
 ];
 
 const SOURCES = [
+  { value: "ofox", label: "OFox AI (generated, paid)" },
   { value: "pexels", label: "Pexels (stock, free)" },
   { value: "pixabay", label: "Pixabay (stock, free)" },
   { value: "coverr", label: "Coverr (stock, free)" },

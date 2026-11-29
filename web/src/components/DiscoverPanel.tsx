@@ -69,6 +69,8 @@ function FootageBadge({ idea }: { idea: ScoredIdea }) {
         ⚠ source key missing
       </a>
     );
+  if (idea.footage === "gen")
+    return <Badge tone="accent">✦ AI-generated</Badge>;
   return <Badge>footage unverified</Badge>;
 }
 

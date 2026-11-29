@@ -35,7 +35,7 @@ export interface DiscoveryIdea {
   sources?: string[];
 }
 
-export type FootageState = "unknown" | "ok" | "empty" | "nokey";
+export type FootageState = "unknown" | "ok" | "empty" | "nokey" | "gen";
 
 /** A ranked, evidence-backed candidate the UI can render without a single
  *  clamped line: every string here is shown in full on expand. */

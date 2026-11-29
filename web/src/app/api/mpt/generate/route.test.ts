@@ -3,7 +3,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 // Generate-route preflight test: a keyless material source must be rejected
 // BEFORE any engine submission (spy proves submitTask never runs).
 
-vi.mock("@/lib/mpt", () => ({
+vi.mock("@/lib/mpt", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/mpt")>()),
   mpt: { submitTask: vi.fn().mockResolvedValue({ data: { task_id: "t1" } }) },
   // GenerateTaskRequest is a type-only import — nothing to provide.
 }));
@@ -21,9 +22,9 @@ vi.mock("@/lib/narration", () => ({
 }));
 vi.mock("@/lib/tasksIndex", () => ({ recordTask: vi.fn() }));
 vi.mock("@/lib/activity", () => ({ logActivity: vi.fn() }));
-vi.mock("@/lib/config", () => ({
+vi.mock("@/lib/config", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/config")>()),
   resolveLlmEndpoint: vi.fn().mockResolvedValue(null),
-  sourceKeyStatus: vi.fn(),
   sourceKeyStatusFrom: vi.fn(),
   readEngineConfig: vi.fn().mockResolvedValue({
     video_source: "pexels",
@@ -101,6 +102,22 @@ describe("generate route material-source preflight", () => {
     );
   });
 
+  it("rejects a keyless ofox source too (AI generation is gated on its key)", async () => {
+    statusMock.mockReturnValue({ ok: false, gated: true, keyPresent: false, alternative: "coverr" });
+    const res = await POST(req({ ...BASE_BODY, video_source: "ofox" }));
+    const json = (await res.json()) as { error: string };
+    expect(json.error).toContain("OFox AI API key is not configured");
+    expect(mpt.submitTask).not.toHaveBeenCalled();
+  });
+
+  it("never runs the stock terms probe for ofox (generation cannot be empty)", async () => {
+    statusMock.mockReturnValue({ ok: true, gated: true, keyPresent: true, alternative: null });
+    const res = await POST(req({ ...BASE_BODY, video_source: "ofox" }));
+    expect(res.status).toBe(200);
+    expect(probeMock).not.toHaveBeenCalled();
+    expect(mpt.submitTask).toHaveBeenCalledTimes(1);
+  });
+
   it("submits when at least one probed term has usable clips", async () => {
     statusMock.mockReturnValue({ ok: true, gated: true, keyPresent: true, alternative: null });
     probeMock.mockResolvedValue({
@@ -163,6 +180,14 @@ describe("generate route material-source preflight", () => {
     const json = (await res.json()) as { error: string };
     expect(json.error).toContain("Pixabay API key is not configured");
     expect(json.error).not.toContain("switch the material source");
+    expect(mpt.submitTask).not.toHaveBeenCalled();
+  });
+
+  it("rejects a keyless ofox source too (AI generation is gated on its key)", async () => {
+    statusMock.mockReturnValue({ ok: false, gated: true, keyPresent: false, alternative: "coverr" });
+    const res = await POST(req({ ...BASE_BODY, video_source: "ofox" }));
+    const json = (await res.json()) as { error: string };
+    expect(json.error).toContain("OFox AI API key is not configured");
     expect(mpt.submitTask).not.toHaveBeenCalled();
   });
 

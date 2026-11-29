@@ -12,6 +12,7 @@ vi.mock("@/lib/config", () => ({
     pexels_api_keys: "px-key",
     pixabay_api_keys: "",
     coverr_api_keys: "cv-key",
+    ofox_api_key: "sk-of-x",
   }),
   sourceKeyStatus: vi.fn().mockResolvedValue({
     ok: true, gated: true, keyPresent: true, alternative: null,
@@ -111,6 +112,34 @@ describe("POST /api/mpt/research", () => {
     expect(vi.mocked(logActivity)).toHaveBeenCalledWith(
       expect.objectContaining({ kind: "probe", ok: false, error: expect.stringContaining("no API key") }),
     );
+  });
+
+  it("marks ideas AI-generated for the ofox source without probing", async () => {
+    discoverMock.mockResolvedValue({
+      ideas: [{ subject: "S", keyword: "k w", angle: "a", heat: "h" }],
+      degraded: [],
+      signals: { news: [], paa: [], autocomplete: [], related: [] },
+    });
+    const res = await POST(req({ niche: "n", source: "ofox" }));
+    const json = (await res.json()) as { ideas: ScoredIdea[]; source: string; degraded: string[] };
+    expect(json.source).toBe("ofox");
+    expect(json.ideas[0].footage).toBe("gen");
+    expect(probeMock).not.toHaveBeenCalled(); // every keyword generates — no probe
+    expect(json.degraded).toEqual([]);
+  });
+
+  it("marks ofox ideas nokey when the ofox key is missing", async () => {
+    statusMock.mockResolvedValue({ ok: false, gated: true, keyPresent: false, alternative: null });
+    discoverMock.mockResolvedValue({
+      ideas: [{ subject: "S", keyword: "k w", angle: "a", heat: "h" }],
+      degraded: [],
+      signals: { news: [], paa: [], autocomplete: [], related: [] },
+    });
+    const res = await POST(req({ niche: "n", source: "ofox" }));
+    const json = (await res.json()) as { ideas: ScoredIdea[]; degraded: string[] };
+    expect(json.ideas[0].footage).toBe("nokey");
+    expect(json.degraded).toContain("source_key");
+    expect(probeMock).not.toHaveBeenCalled();
   });
 
   it("probes the caller's selected source with its own key", async () => {

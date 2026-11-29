@@ -3,6 +3,12 @@
 import { useEffect, useState } from "react";
 import { Badge, Button, Label, Select, Spinner, TextInput } from "@/components/ui";
 import type { EngineConfigView } from "@/lib/config";
+import {
+  findOfoxPreset,
+  ofoxPresetIdFromConfig,
+  ofoxPresetPatch,
+  OFOX_MODEL_PRESETS,
+} from "@/lib/ofox";
 
 interface ConfigResponse {
   config: EngineConfigView;
@@ -87,6 +93,9 @@ export default function SettingsPage() {
   const [health, setHealth] = useState<Health | null>(null);
   const [ledger, setLedger] = useState<LedgerData | null>(null);
   const [pricesSaved, setPricesSaved] = useState(false);
+  // OFox model preset (client-side state): hydrated from the live config,
+  // saved as one atomic {model, bounds, resolution} patch.
+  const [ofoxPreset, setOfoxPreset] = useState<string>(OFOX_MODEL_PRESETS[0].id);
 
   useEffect(() => {
     Promise.all([
@@ -94,7 +103,10 @@ export default function SettingsPage() {
         .then((r) => r.json())
         .then((cfg) => {
           if (cfg.error) setError(cfg.error);
-          else setData(cfg);
+          else {
+            setData(cfg);
+            setOfoxPreset(ofoxPresetIdFromConfig(cfg.config?.ofox_text_to_video_model));
+          }
         }),
       fetch("/api/mpt/health")
         .then((r) => r.json())
@@ -144,6 +156,8 @@ export default function SettingsPage() {
           coverr_api_keys: c.coverr_api_keys,
           subtitle_provider: c.subtitle_provider,
           video_codec: c.video_codec,
+          ofox_api_key: c.ofox_api_key,
+          ...ofoxPresetPatch(findOfoxPreset(ofoxPreset)),
           serper_api_key: data.webui.serper_api_key,
         }),
       });
@@ -245,6 +259,7 @@ export default function SettingsPage() {
             value={c.video_source}
             onChange={(v) => update((d) => { d.config.video_source = v; })}
             options={[
+              { value: "ofox", label: "OFox AI (generated, paid)" },
               { value: "pexels", label: "Pexels" },
               { value: "pixabay", label: "Pixabay" },
               { value: "coverr", label: "Coverr" },
@@ -281,6 +296,48 @@ export default function SettingsPage() {
           <a href="https://coverr.co/developers" target="_blank" className="underline">
             coverr.co/developers
           </a>
+        </p>
+      </section>
+
+      {/* OFox AI generation */}
+      <section className="space-y-4 rounded-xl border border-border bg-surface p-4">
+        <div>
+          <h2 className="text-[14px] font-semibold">OFox AI footage (text-to-video)</h2>
+          <p className="mt-0.5 text-[12px] text-muted">
+            Generates a clip per script beat instead of searching stock libraries —
+            unique visuals for any topic, billed per generated second (pay-as-you-go).
+            A ~90s video costs ≈ ${(90 * findOfoxPreset(ofoxPreset).usdPerSecond).toFixed(2)} at
+            the selected preset. The model, duration bounds and resolution always
+            change together — mismatched pairs create guaranteed-failed paid tasks.
+          </p>
+        </div>
+        <div>
+          <Label hint="writes model + duration bounds + resolution together">Model preset</Label>
+          <Select
+            value={ofoxPreset}
+            onChange={setOfoxPreset}
+            options={OFOX_MODEL_PRESETS.map((p) => ({
+              value: p.id,
+              label: `${p.label} · ≈$${p.usdPerSecond.toFixed(3)}/s`,
+            }))}
+          />
+        </div>
+        <div>
+          <Label hint="sk-of-…">OFox API key</Label>
+          <TextInput
+            type="password"
+            placeholder="OFox API key"
+            value={c.ofox_api_key}
+            onChange={(e) => update((d) => { d.config.ofox_api_key = e.target.value; })}
+          />
+        </div>
+        <p className="text-[11px] text-faint">
+          Get a pay-as-you-go key at{" "}
+          <a href="https://ofox.ai" target="_blank" className="underline">
+            ofox.ai
+          </a>{" "}
+          — balance never expires. The engine reads its config at startup: run{" "}
+          <code>./dev.sh</code> after saving.
         </p>
       </section>
 

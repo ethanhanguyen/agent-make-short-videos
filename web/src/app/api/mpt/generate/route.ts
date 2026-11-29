@@ -3,7 +3,12 @@ import { mpt, type GenerateTaskRequest } from "@/lib/mpt";
 import { readPricing, record } from "@/lib/costServer";
 import { estimateTaskCost, formatCost } from "@/lib/cost";
 import { estimateNarrationSeconds, resolveVoiceProvider } from "@/lib/narration";
-import { readEngineConfig, resolveLlmEndpoint, sourceKeyStatusFrom } from "@/lib/config";
+import {
+  readEngineConfig,
+  resolveLlmEndpoint,
+  sourceKeyStatusFrom,
+  sourceKeyField,
+} from "@/lib/config";
 import { probeIdeas, type ProbeAspect, type ProbeSource } from "@/lib/footage";
 import { SOURCE_LABELS, ENGINE_RESTART_NOTE, FOOTAGE_PROBE_MAX_TERMS } from "@/lib/constants";
 import { recordTask } from "@/lib/tasksIndex";
@@ -142,13 +147,19 @@ export async function POST(req: NextRequest) {
       // keyed-but-empty failure (live case: coverr, 0 vertical clips for
       // every nail-polish term) BEFORE script+voiceover work. Blocking only
       // when every term probed successfully and all were empty — probe
-      // failures never block, they log.
-      if (status.gated && status.keyPresent && body.video_terms) {
+      // failures never block, they log. Stock-only: AI-generation sources
+      // create footage on demand, so "empty" is impossible there.
+      if (
+        status.gated &&
+        status.keyPresent &&
+        sourceKeyField(requestedSource) !== undefined &&
+        body.video_terms
+      ) {
         const aspect = (["9:16", "16:9", "1:1"].includes(String(body.video_aspect))
           ? String(body.video_aspect)
           : "9:16") as ProbeAspect;
-        const apiKey = (cfg[`${requestedSource}_api_keys` as keyof typeof cfg] as string)
-          .split(",")[0]
+        const apiKey = (cfg[sourceKeyField(requestedSource) as keyof typeof cfg] as string | undefined)
+          ?.split(",")[0]
           ?.trim() ?? "";
         const rawTerms = (Array.isArray(body.video_terms)
           ? body.video_terms.map(String)

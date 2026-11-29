@@ -11,6 +11,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { parse, stringify } from "smol-toml";
 import { ENGINE_DIR } from "./mpt";
+import { OFOX_MODEL_PRESETS } from "./ofox";
 
 const configTomlPath = path.resolve(ENGINE_DIR, "config.toml");
 const webuiJsonPath = path.resolve(ENGINE_DIR, "webui.json");
@@ -36,6 +37,8 @@ const MANAGED_KEYS = [
   "gemini_api_key", "gemini_model_name",
   "video_source", "pexels_api_keys", "pixabay_api_keys", "coverr_api_keys",
   "subtitle_provider", "video_codec",
+  "ofox_api_key", "ofox_text_to_video_model", "ofox_min_duration",
+  "ofox_max_duration", "ofox_resolution",
 ] as const;
 
 type ManagedKey = (typeof MANAGED_KEYS)[number];
@@ -88,6 +91,11 @@ export interface EngineConfigView {
   coverr_api_keys: string;
   subtitle_provider: string;
   video_codec: string;
+  ofox_api_key: string;
+  ofox_text_to_video_model: string;
+  ofox_min_duration: number;
+  ofox_max_duration: number;
+  ofox_resolution: string;
 }
 
 export async function readEngineConfig(): Promise<EngineConfigView> {
@@ -112,6 +120,11 @@ export async function readEngineConfig(): Promise<EngineConfigView> {
     coverr_api_keys: keysToString(getRaw(cfg, "coverr_api_keys")),
     subtitle_provider: s("subtitle_provider") || "edge",
     video_codec: s("video_codec") || "libx264",
+    ofox_api_key: s("ofox_api_key"),
+    ofox_text_to_video_model: s("ofox_text_to_video_model") || OFOX_MODEL_PRESETS[0].model,
+    ofox_min_duration: Number(getRaw(cfg, "ofox_min_duration")) || OFOX_MODEL_PRESETS[0].minDuration,
+    ofox_max_duration: Number(getRaw(cfg, "ofox_max_duration")) || OFOX_MODEL_PRESETS[0].maxDuration,
+    ofox_resolution: s("ofox_resolution") || OFOX_MODEL_PRESETS[0].resolution,
   };
 }
 
@@ -125,6 +138,13 @@ export interface EngineConfigPatch {
   coverr_api_keys?: string;
   subtitle_provider?: string;
   video_codec?: string;
+  /** OFox AI generation source. The model/bounds/resolution trio is written
+   *  as a whole preset (see ofoxPresetPatch) — never independently. */
+  ofox_api_key?: string;
+  ofox_text_to_video_model?: string;
+  ofox_min_duration?: number;
+  ofox_max_duration?: number;
+  ofox_resolution?: string;
 }
 
 export async function writeEngineConfig(patch: EngineConfigPatch): Promise<void> {
@@ -152,6 +172,12 @@ export async function writeEngineConfig(patch: EngineConfigPatch): Promise<void>
   if (patch.subtitle_provider !== undefined)
     setRaw(cfg, "subtitle_provider", patch.subtitle_provider);
   if (patch.video_codec !== undefined) setRaw(cfg, "video_codec", patch.video_codec);
+  if (patch.ofox_api_key !== undefined) setRaw(cfg, "ofox_api_key", patch.ofox_api_key);
+  if (patch.ofox_text_to_video_model !== undefined)
+    setRaw(cfg, "ofox_text_to_video_model", patch.ofox_text_to_video_model);
+  if (patch.ofox_min_duration !== undefined) setRaw(cfg, "ofox_min_duration", patch.ofox_min_duration);
+  if (patch.ofox_max_duration !== undefined) setRaw(cfg, "ofox_max_duration", patch.ofox_max_duration);
+  if (patch.ofox_resolution !== undefined) setRaw(cfg, "ofox_resolution", patch.ofox_resolution);
 
   await writeFile(configTomlPath, stringify(cfg), "utf8");
 }
@@ -232,33 +258,40 @@ export interface SourceKeyStatus {
   alternative: string | null;
 }
 
-const SOURCE_KEY_FIELDS: Record<string, string> = {
+const SOURCE_KEY_FIELDS = {
   pexels: "pexels_api_keys",
   pixabay: "pixabay_api_keys",
   coverr: "coverr_api_keys",
-};
+  ofox: "ofox_api_key",
+} as const;
 
-type StockKeyField = "pexels_api_keys" | "pixabay_api_keys" | "coverr_api_keys";
+type GatedSource = keyof typeof SOURCE_KEY_FIELDS;
+type GatedKeyField = (typeof SOURCE_KEY_FIELDS)[GatedSource];
 
 /** Pure core — tests drive it without touching config.toml. */
 export function sourceKeyStatusFrom(
-  cfg: Pick<EngineConfigView, StockKeyField>,
+  cfg: Pick<EngineConfigView, GatedKeyField>,
   source: string,
 ): SourceKeyStatus {
-  const field = SOURCE_KEY_FIELDS[source];
+  const field = SOURCE_KEY_FIELDS[source as GatedSource];
   if (!field) return { ok: true, gated: false, keyPresent: false, alternative: null };
-  const keyPresent = ((cfg[field as StockKeyField] as string | undefined) ?? "").trim().length > 0;
+  const keyPresent = ((cfg[field] as string | undefined) ?? "").trim().length > 0;
   const alternative =
-    Object.keys(SOURCE_KEY_FIELDS).find(
-      (s) =>
-        s !== source &&
-        ((cfg[SOURCE_KEY_FIELDS[s] as StockKeyField] as string | undefined) ?? "").trim().length > 0,
+    (Object.keys(SOURCE_KEY_FIELDS) as GatedSource[]).find(
+      (s) => s !== source && ((cfg[SOURCE_KEY_FIELDS[s]] as string | undefined) ?? "").trim().length > 0,
     ) ?? null;
   return { ok: keyPresent, gated: true, keyPresent, alternative };
 }
 
 export async function sourceKeyStatus(source: string): Promise<SourceKeyStatus> {
   return sourceKeyStatusFrom(await readEngineConfig(), source);
+}
+
+/** The config.toml key field a source is gated on (undefined = ungated).
+ *  Note the naming asymmetry: stock sources use plural arrays, ofox uses a
+ *  singular string — always resolve through this map, never by template. */
+export function sourceKeyField(source: string): string | undefined {
+  return SOURCE_KEY_FIELDS[source as GatedSource];
 }
 
 /** Settings-driven validation used for health/preflight badges. */export async function configBadges(): Promise<
@@ -278,7 +311,8 @@ export async function sourceKeyStatus(source: string): Promise<SourceKeyStatus> 
         (cfg.video_source === "pexels" && !!cfg.pexels_api_keys) ||
         (cfg.video_source === "pixabay" && !!cfg.pixabay_api_keys) ||
         (cfg.video_source === "coverr" && !!cfg.coverr_api_keys) ||
-        !["pexels", "pixabay", "coverr"].includes(cfg.video_source),
+        (cfg.video_source === "ofox" && !!cfg.ofox_api_key) ||
+        !["pexels", "pixabay", "coverr", "ofox"].includes(cfg.video_source),
       hint: `source "${cfg.video_source}" needs its API key in settings`,
     },
     {

@@ -22,7 +22,10 @@ export const DEFAULT_PRICING: Pricing = {
     local: 0,
     openai_image: 0.04,
     wavespeed: 0.06,
-    ofox: 0.08,
+    // Measured 2026-11-28 from ofox.ai catalog: seedance-2.0-fast @720p
+    // ($2.31/1M tokens, −30% promo; 720p portrait ≈ 21.6k tokens/s). The
+    // active preset's live rate lives in web/data/pricing.json.
+    ofox: 0.0499,
     volcengine_seedance: 0.1,
   },
   tts_per_1k_chars: {
