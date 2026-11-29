@@ -28,6 +28,8 @@ interface StoredResults {
   asOf: string;
 }
 
+export type { StoredResults };
+
 const DEGRADED_LABELS: Record<string, string> = {
   news: "news headlines",
   related_searches: "related searches",

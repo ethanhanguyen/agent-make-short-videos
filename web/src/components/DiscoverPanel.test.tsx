@@ -2,6 +2,7 @@ import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, cleanup } from "@testing-library/react";
 import { DiscoverPanel } from "./DiscoverPanel";
 import type { ScoredIdea } from "@/lib/discovery";
+import type { StoredResults } from "./DiscoverPanel";
 const idea = (over: Partial<ScoredIdea> = {}): ScoredIdea => ({
   idea: {
     subject: "DeepSeek V4: 90% of quality for less?",
@@ -154,6 +155,47 @@ describe("DiscoverPanel", () => {
     const badge = screen.getByText("⚠ source key missing");
     expect(badge.closest("a")).toHaveAttribute("href", "/settings");
     expect(screen.getByText(/Partial signals: material source key failed/)).toBeInTheDocument();
+  });
+
+  it("runs discovery and persists the results for the next reload", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          ideas: [idea()],
+          degraded: [],
+          asOf: "2026-11-28T12:00:00Z",
+        }),
+        { status: 200 },
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    render(
+      <DiscoverPanel serperOk={true} appliedKeyword={null} source="pixabay" aspect="9:16" onApply={() => {}} />,
+    );
+    const input = screen.getByLabelText("Discovery niche");
+    fireEvent.change(input, { target: { value: "ai tools" } });
+    fireEvent.click(screen.getByRole("button", { name: "Find" }));
+    expect(await screen.findByText(/Use this topic/)).toBeInTheDocument();
+    expect(fetchMock.mock.calls[0][1]?.body).toContain('"source":"pixabay"'); // probe mirrors the form
+    const stored = JSON.parse(localStorage.getItem("discover:last-v1") ?? "null") as StoredResults | null;
+    expect(stored?.ideas).toHaveLength(1);
+    vi.unstubAllGlobals();
+  });
+
+  it("shows a named error when discovery fails", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(JSON.stringify({ error: "Serper API key not configured" }), { status: 400 }),
+      ),
+    );
+    render(
+      <DiscoverPanel serperOk={true} appliedKeyword={null} source="pexels" aspect="9:16" onApply={() => {}} />,
+    );
+    fireEvent.change(screen.getByLabelText("Discovery niche"), { target: { value: "ai" } });
+    fireEvent.click(screen.getByRole("button", { name: "Find" }));
+    expect(await screen.findByText(/Serper API key/)).toBeInTheDocument();
+    vi.unstubAllGlobals();
   });
 
   it("discards corrupted localStorage state instead of crashing", () => {

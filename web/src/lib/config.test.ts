@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { sourceKeyStatusFrom } from "./config";
 
-const cfg = (over: Partial<Record<"pexels_api_keys" | "pixabay_api_keys" | "coverr_api_keys", string>>) => ({
+const cfg = (over: Partial<Record<"pexels_api_keys" | "pixabay_api_keys" | "coverr_api_keys", string>> = {}) => ({
   pexels_api_keys: "",
   pixabay_api_keys: "",
   coverr_api_keys: "",

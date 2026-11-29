@@ -113,6 +113,10 @@ export interface TaskStatus {
   audio_file?: string | null;
   warnings?: TaskWarning[] | null;
   generation_activity?: GenerationActivity | null;
+  /** Proxy-attached (never sent by the engine): for failed materials tasks,
+   *  the searched source + whether its key is present — the engine uses one
+   *  error string for "key missing" and "0 usable clips". */
+  material?: { source: string; sourceKeyed: boolean; alternative?: string | null };
   created_at?: number;
   updated_at?: number;
 }

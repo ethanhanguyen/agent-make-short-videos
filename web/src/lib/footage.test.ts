@@ -34,19 +34,45 @@ describe("probeSource", () => {
     expect(url).not.toContain("orientation");
   });
 
-  it("pixabay: key as query param, counts totalHits", async () => {
+  it("pixabay: key as query param, counts only engine-usable portrait renditions", async () => {
+    // Real-world shape (live evidence): landscape-heavy pools must not badge
+    // as usable — the engine needs a rendition ≥ 1080x1920 with h > w.
+    const hits = [
+      { videos: { large: { width: 1920, height: 1080 } } }, // landscape → no
+      { videos: { large: { width: 1080, height: 1920 } } }, // portrait ≥ res → yes
+      { videos: { large: { width: 720, height: 1280 } } }, // portrait but < 1080x1920 → no
+      { videos: { medium: { width: 640, height: 360 } } }, // no qualifying rendition
+      {},
+    ];
     vi.stubGlobal(
       "fetch",
       vi.fn().mockResolvedValue(
-        new Response(JSON.stringify({ totalHits: 7, hits: [1] }), { status: 200 }),
+        new Response(JSON.stringify({ totalHits: 93, hits }), { status: 200 }),
       ),
     );
-    const r = await probeSource("nails", "pixabay", KEY);
+    const r = await probeSource("nails", "pixabay", KEY, "9:16");
     expect(r.state).toBe("ok");
-    expect(r.clips).toBe(7);
+    expect(r.clips).toBe(1); // only the 1080x1920 portrait qualifies
     const [url] = vi.mocked(fetch).mock.calls[0] as [string];
     expect(url).toContain("pixabay.com/api/videos");
     expect(url).toContain(`key=${KEY}`);
+    expect(url).toContain("per_page=12"); // sample size, provider floor respected
+  });
+
+  it("pixabay: all-landscape sample → empty despite large totalHits", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            totalHits: 93,
+            hits: [{ videos: { large: { width: 1920, height: 1080 } } }],
+          }),
+          { status: 200 },
+        ),
+      ),
+    );
+    expect((await probeSource("nails", "pixabay", KEY, "9:16")).state).toBe("empty");
   });
 
   it("coverr: bearer auth, vertical filter for portrait, counts hits (no total)", async () => {
@@ -112,18 +138,19 @@ describe("probeIdeas", () => {
       vi.fn().mockImplementation((url: string) =>
         Promise.resolve(
           new Response(
-            JSON.stringify(
-              String(url).includes("pixabay")
-                ? { totalHits: url.includes("bad%20term") ? 0 : 7, hits: [] }
-                : { total_results: url.includes("bad%20term") ? 0 : 7, videos: [] },
-            ),
+            JSON.stringify({
+              totalHits: 7,
+              hits: url.includes("bad%20term")
+                ? [{ videos: { large: { width: 1920, height: 1080 } } }] // landscape → 0 usable
+                : [{ videos: { large: { width: 1080, height: 1920 } } }], // portrait usable
+            }),
             { status: 200 },
           ),
         ),
       ),
     );
     const { probes, failures } = await probeIdeas(["good term", "bad term"], "pixabay", KEY);
-    expect(probes.get("good term")).toMatchObject({ state: "ok", clips: 7 });
+    expect(probes.get("good term")).toMatchObject({ state: "ok", clips: 1 });
     expect(probes.get("bad term")).toMatchObject({ state: "empty", clips: 0 });
     expect(failures).toEqual([]);
   });

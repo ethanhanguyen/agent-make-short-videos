@@ -3,8 +3,9 @@ import { mpt, type GenerateTaskRequest } from "@/lib/mpt";
 import { readPricing, record } from "@/lib/costServer";
 import { estimateTaskCost, formatCost } from "@/lib/cost";
 import { estimateNarrationSeconds, resolveVoiceProvider } from "@/lib/narration";
-import { resolveLlmEndpoint, sourceKeyStatus } from "@/lib/config";
-import { SOURCE_LABELS, ENGINE_RESTART_NOTE } from "@/lib/constants";
+import { readEngineConfig, resolveLlmEndpoint, sourceKeyStatusFrom } from "@/lib/config";
+import { probeIdeas, type ProbeAspect, type ProbeSource } from "@/lib/footage";
+import { SOURCE_LABELS, ENGINE_RESTART_NOTE, FOOTAGE_PROBE_MAX_TERMS } from "@/lib/constants";
 import { recordTask } from "@/lib/tasksIndex";
 import { logActivity } from "@/lib/activity";
 
@@ -118,8 +119,9 @@ export async function POST(req: NextRequest) {
     // their cost accidents are handled by the pricing/settings gate.
     const requestedSource = String(body.video_source ?? "");
     if (requestedSource) {
-      const status = await sourceKeyStatus(requestedSource);
-      if (!status.ok) {
+      const cfg = await readEngineConfig();
+      const status = sourceKeyStatusFrom(cfg, requestedSource);
+      if (status.gated && !status.keyPresent) {
         const label = SOURCE_LABELS[requestedSource] ?? requestedSource;
         const alt = status.alternative
           ? ` — or switch the material source to ${SOURCE_LABELS[status.alternative] ?? status.alternative}, which is configured`
@@ -134,6 +136,70 @@ export async function POST(req: NextRequest) {
           meta: { source: requestedSource, preflight: "material_source" },
         });
         return NextResponse.json({ error: message }, { status: 400 });
+      }
+      // Terms preflight: the engine searches the task's own video_terms —
+      // probing them (not the subject, whose phrasing can differ) catches the
+      // keyed-but-empty failure (live case: coverr, 0 vertical clips for
+      // every nail-polish term) BEFORE script+voiceover work. Blocking only
+      // when every term probed successfully and all were empty — probe
+      // failures never block, they log.
+      if (status.gated && status.keyPresent && body.video_terms) {
+        const aspect = (["9:16", "16:9", "1:1"].includes(String(body.video_aspect))
+          ? String(body.video_aspect)
+          : "9:16") as ProbeAspect;
+        const apiKey = (cfg[`${requestedSource}_api_keys` as keyof typeof cfg] as string)
+          .split(",")[0]
+          ?.trim() ?? "";
+        const rawTerms = (Array.isArray(body.video_terms)
+          ? body.video_terms.map(String)
+          : String(body.video_terms).split(",")
+        ).map((t) => t.trim()).filter(Boolean);
+        const probeTerms = rawTerms.slice(0, FOOTAGE_PROBE_MAX_TERMS);
+        if (apiKey && probeTerms.length > 0) {
+          const { probes, failures } = await probeIdeas(
+            probeTerms,
+            requestedSource as ProbeSource,
+            apiKey,
+            aspect,
+          );
+          const probed = probeTerms.filter((t) => probes.has(t));
+          const empty = probed.filter((t) => (probes.get(t)?.clips ?? 0) === 0);
+          const usable = probed.filter((t) => (probes.get(t)?.clips ?? 0) > 0);
+          if (probed.length === probeTerms.length && usable.length === 0) {
+            const label = SOURCE_LABELS[requestedSource] ?? requestedSource;
+            const alt = status.alternative
+              ? ` Switch the material source to ${SOURCE_LABELS[status.alternative] ?? status.alternative}, which is configured`
+              : " Switch the material source or broaden the footage terms.";
+            const message = `0 vertical clips found on ${label} for your footage terms (${probeTerms.join(", ")}).${alt}`;
+            await logActivity({
+              kind: "probe",
+              input: subject.slice(0, 120),
+              ok: false,
+              ms: Date.now() - started,
+              error: `terms preflight: all ${probed.length} terms empty on ${requestedSource}`,
+              meta: { source: requestedSource, terms: probeTerms.join(" | ").slice(0, 200), preflight: "terms" },
+            });
+            return NextResponse.json({ error: message }, { status: 400 });
+          }
+          if (failures.length > 0 || empty.length > 0) {
+            await logActivity({
+              kind: "probe",
+              input: subject.slice(0, 120),
+              ok: usable.length > 0,
+              ms: Date.now() - started,
+              ...(failures.length > 0
+                ? { error: `terms probe failed for ${failures.length}/${probeTerms.length} terms` }
+                : {}),
+              meta: {
+                source: requestedSource,
+                preflight: "terms",
+                usable: usable.length,
+                empty: empty.length,
+                failed: failures.length,
+              },
+            });
+          }
+        }
       }
     }
 
@@ -174,6 +240,7 @@ export async function POST(req: NextRequest) {
         task_id: taskId,
         subject: subject.slice(0, 200),
         aspect: params.video_aspect ?? "",
+        ...(params.video_source ? { source: params.video_source } : {}),
         // Snapshot for the "Edit & re-render" loop (engine state is
         // in-memory and never returns terms). Engine accepts terms as a
         // comma-separated string too (schema.py) — normalize to an array so

@@ -17,8 +17,11 @@ export default defineConfig({
         "src/lib/discovery.ts",
         "src/lib/footage.ts",
         "src/lib/serper.ts",
+        "src/lib/taskErrors.ts",
         "src/components/DiscoverPanel.tsx",
         "src/app/api/mpt/research/route.ts",
+        "src/app/api/mpt/generate/route.ts",
+        "src/app/api/mpt/tasks/[id]/route.ts",
       ],
       thresholds: {
         lines: 85,

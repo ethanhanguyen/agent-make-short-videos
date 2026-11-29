@@ -6,9 +6,10 @@
 // Free APIs — no ledger entries, but every failure is logged, never swallowed.
 
 import {
+  ASPECT_RESOLUTIONS,
   FOOTAGE_PROBE_COVERR_PAGE_SIZE,
   FOOTAGE_PROBE_PER_PAGE,
-  FOOTAGE_PROBE_PIXABAY_PER_PAGE,
+  FOOTAGE_PROBE_PIXABAY_SAMPLE,
   FOOTAGE_PROBE_TIMEOUT_MS,
 } from "./constants";
 import type { FootageState } from "./discovery";
@@ -31,22 +32,33 @@ export interface PexelsVideoSearchResponse {
   videos?: unknown[];
 }
 
+export interface PixabayRendition {
+  width?: number;
+  height?: number;
+}
+
+export interface PixabayHit {
+  videos?: Record<string, PixabayRendition>;
+}
+
 export interface PixabayVideosResponse {
   totalHits?: number;
-  hits?: unknown[];
+  hits?: PixabayHit[];
 }
 
 export interface CoverrVideosResponse {
   hits?: unknown[];
 }
 
-/** Aspect → query filter, mirroring engine parity: Pexels accepts
- *  portrait/landscape; square crops either so no filter (material.py:434).
- *  Coverr filters server-side with is_vertical (material.py:711). */
-function pexelsOrientation(aspect: ProbeAspect): string | null {
-  if (aspect === "9:16") return "portrait";
-  if (aspect === "16:9") return "landscape";
-  return null; // square: engine crops either orientation
+/** Engine parity (material.py:641, schema.py:46): a rendition the engine
+ *  would accept — matching orientation AND at least the target resolution.
+ *  Landscape-heavy pools must not badge as usable for a portrait task. */
+function qualifiesOrientation(w: number, h: number, aspect: ProbeAspect): boolean {
+  const res = ASPECT_RESOLUTIONS[aspect] ?? ASPECT_RESOLUTIONS["9:16"];
+  if (w < res.w || h < res.h) return false;
+  if (aspect === "9:16") return h > w;
+  if (aspect === "16:9") return w > h;
+  return true; // square: engine accepts either orientation (crops later)
 }
 
 /** One keyword → clip count from the given source. Timeout-bounded; network
@@ -63,14 +75,17 @@ export async function probeSource(
   let url: string;
   const init: RequestInit = { signal: controller.signal, headers: {} };
   if (source === "pexels") {
-    const orientation = pexelsOrientation(aspect);
+    // Engine parity (material.py:434): orientation filter server-side;
+    // square crops either so no filter. total_results is orientation-scoped.
+    const orientation = aspect === "9:16" ? "portrait" : aspect === "16:9" ? "landscape" : null;
     url = `${PEXELS_VIDEO_SEARCH_URL}?query=${encodeURIComponent(term)}&per_page=${FOOTAGE_PROBE_PER_PAGE}${orientation ? `&orientation=${orientation}` : ""}`;
     init.headers = { Authorization: apiKey };
   } else if (source === "pixabay") {
-    // Engine parity: key as query param (material.py:548). per_page ≥ 3 is
-    // the provider's own floor (HTTP 400 below it). Note: pixabay may answer
-    // with a Cloudflare challenge — non-JSON throws, caller degrades.
-    url = `${PIXABAY_VIDEOS_URL}?key=${encodeURIComponent(apiKey)}&q=${encodeURIComponent(term)}&per_page=${FOOTAGE_PROBE_PIXABAY_PER_PAGE}`;
+    // Engine parity: key as query param (material.py:548); no orientation
+    // param exists, so the probe SAMPLES hits and counts the renditions the
+    // engine would accept (portrait ≥ target res). Sample, not totalHits —
+    // landscape-heavy pools would otherwise badge as usable.
+    url = `${PIXABAY_VIDEOS_URL}?key=${encodeURIComponent(apiKey)}&q=${encodeURIComponent(term)}&per_page=${FOOTAGE_PROBE_PIXABAY_SAMPLE}`;
   } else {
     const filter = aspect === "9:16" ? "&filter=is_vertical:true" : aspect === "16:9" ? "&filter=is_vertical:false" : "";
     url = `${COVERR_VIDEOS_URL}?query=${encodeURIComponent(term)}&page_size=${FOOTAGE_PROBE_COVERR_PAGE_SIZE}&urls=true&sort=popular${filter}`;
@@ -91,7 +106,13 @@ export async function probeSource(
       clips = Math.max(j.total_results ?? 0, Array.isArray(j.videos) ? j.videos.length : 0);
     } else if (source === "pixabay") {
       const j = json as PixabayVideosResponse;
-      clips = Math.max(j.totalHits ?? 0, Array.isArray(j.hits) ? j.hits.length : 0);
+      clips = (j.hits ?? []).filter((hit) =>
+        Object.values(hit.videos ?? {}).some((d) => {
+          const w = Number(d?.width);
+          const h = Number(d?.height);
+          return Number.isFinite(w) && Number.isFinite(h) && qualifiesOrientation(w, h, aspect);
+        }),
+      ).length;
     } else {
       const j = json as CoverrVideosResponse;
       clips = Array.isArray(j.hits) ? j.hits.length : 0;

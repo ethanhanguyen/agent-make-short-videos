@@ -154,9 +154,22 @@ export const FOOTAGE_PROBE_TIMEOUT_MS = 10_000;
 /** Coverr returns no total count — only a hits array capped by page_size.
  *  A handful of hits is enough to distinguish "has clips" from "empty". */
 export const FOOTAGE_PROBE_COVERR_PAGE_SIZE = 6;
-/** Pixabay's per_page valid range starts at 3 (API returns HTTP 400 below
- *  it) — the probe must respect the provider's own floor. */
-export const FOOTAGE_PROBE_PIXABAY_PER_PAGE = 3;
+/** Pixabay's API has no orientation filter and rejects per_page < 3 — the
+ *  probe samples this many hits (well above the floor) and counts the ones
+ *  the engine could actually use (portrait rendition ≥ target res).
+ *  Landscape-heavy pools (e.g. 46/50 landscape for "nail polish") must not
+ *  badge as "93 clips". */
+export const FOOTAGE_PROBE_PIXABAY_SAMPLE = 12;
+/** Probe budget for the submit-time terms preflight (free API calls). */
+export const FOOTAGE_PROBE_MAX_TERMS = 3;
+/** Engine parity: VideoAspect.to_resolution (app/models/schema.py:46) —
+ *  the engine only accepts renditions at or above these sizes in the
+ *  matching orientation, so probes must count the same way. */
+export const ASPECT_RESOLUTIONS: Record<string, { w: number; h: number }> = {
+  "9:16": { w: 1080, h: 1920 },
+  "16:9": { w: 1920, h: 1080 },
+  "1:1": { w: 1080, h: 1080 },
+};
 
 /** Human labels for stock material sources (preflight + error hints). */
 export const SOURCE_LABELS: Record<string, string> = {

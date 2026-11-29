@@ -1,12 +1,36 @@
 import { NextRequest, NextResponse } from "next/server";
-import { mpt } from "@/lib/mpt";
+import { mpt, TaskState, type TaskStatus } from "@/lib/mpt";
+import { sourceKeyStatus } from "@/lib/config";
 
 export const dynamic = "force-dynamic";
+
+/**
+ * The engine reports "failed to download video materials from <source>" for
+ * BOTH "API key missing" and "0 usable clips found" — indistinguishable from
+ * the error string alone. The proxy enriches failed materials tasks with the
+ * source's key status so the UI can tell the two apart (no lying hints).
+ */
+async function enrichMaterialFailure(r: { data?: TaskStatus }): Promise<void> {
+  const data = r.data;
+  if (data?.state !== TaskState.FAILED || data?.failed_stage !== "materials") return;
+  const match = /failed to download video materials from (pexels|pixabay|coverr)/i.exec(
+    data.error ?? "",
+  );
+  if (!match) return;
+  const source = match[1].toLowerCase();
+  const status = await sourceKeyStatus(source);
+  data.material = {
+    source,
+    sourceKeyed: status.keyPresent,
+    alternative: status.alternative,
+  };
+}
 
 export async function GET(_req: NextRequest, ctx: { params: Promise<{ id: string }> }) {
   const { id } = await ctx.params;
   try {
     const r = await mpt.getTask(id);
+    await enrichMaterialFailure(r as { data?: TaskStatus });
     return NextResponse.json(r);
   } catch (err) {
     const message = err instanceof Error ? err.message : "engine request failed";

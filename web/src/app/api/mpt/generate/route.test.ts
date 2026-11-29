@@ -24,14 +24,24 @@ vi.mock("@/lib/activity", () => ({ logActivity: vi.fn() }));
 vi.mock("@/lib/config", () => ({
   resolveLlmEndpoint: vi.fn().mockResolvedValue(null),
   sourceKeyStatus: vi.fn(),
+  sourceKeyStatusFrom: vi.fn(),
+  readEngineConfig: vi.fn().mockResolvedValue({
+    video_source: "pexels",
+    pexels_api_keys: "px-key",
+    pixabay_api_keys: "pb-key",
+    coverr_api_keys: "cv-key",
+  }),
 }));
+vi.mock("@/lib/footage", () => ({ probeIdeas: vi.fn() }));
 
 import { POST } from "./route";
 import { mpt } from "@/lib/mpt";
-import { sourceKeyStatus } from "@/lib/config";
+import { sourceKeyStatusFrom } from "@/lib/config";
+import { probeIdeas } from "@/lib/footage";
 import { logActivity } from "@/lib/activity";
 
-const statusMock = vi.mocked(sourceKeyStatus);
+const statusMock = vi.mocked(sourceKeyStatusFrom);
+const probeMock = vi.mocked(probeIdeas);
 
 function req(body: Record<string, unknown>) {
   return new Request("http://x/api/mpt/generate", {
@@ -43,18 +53,21 @@ function req(body: Record<string, unknown>) {
 const BASE_BODY = {
   video_subject: "long lasting nail polish",
   video_source: "pexels",
+  video_terms: ["nail polish", "manicure"],
+  video_aspect: "9:16",
   voice_name: "en-US-AvaMultilingualNeural-Female",
 };
 
 beforeEach(() => {
   statusMock.mockReset();
+  probeMock.mockReset();
   vi.mocked(mpt.submitTask).mockClear();
   vi.mocked(logActivity).mockClear();
 });
 
 describe("generate route material-source preflight", () => {
   it("rejects a keyless source with 400 BEFORE submitting to the engine", async () => {
-    statusMock.mockResolvedValue({ ok: false, gated: true, keyPresent: false, alternative: "coverr" });
+    statusMock.mockReturnValue({ ok: false, gated: true, keyPresent: false, alternative: "coverr" });
     const res = await POST(req(BASE_BODY));
     expect(res.status).toBe(400);
     const json = (await res.json()) as { error: string };
@@ -67,8 +80,85 @@ describe("generate route material-source preflight", () => {
     );
   });
 
+  it("blocks the keyed-but-empty case (live coverr/nail-polish failure) before the engine", async () => {
+    statusMock.mockReturnValue({ ok: true, gated: true, keyPresent: true, alternative: "pixabay" });
+    probeMock.mockResolvedValue({
+      probes: new Map([
+        ["nail polish", { state: "empty", clips: 0, term: "nail polish" }],
+        ["manicure", { state: "empty", clips: 0, term: "manicure" }],
+      ]),
+      failures: [],
+    });
+    const res = await POST(req({ ...BASE_BODY, video_source: "coverr" }));
+    expect(res.status).toBe(400);
+    const json = (await res.json()) as { error: string };
+    expect(json.error).toContain("0 vertical clips found on Coverr");
+    expect(json.error).toContain("nail polish, manicure");
+    expect(json.error).toContain("Pixabay, which is configured");
+    expect(mpt.submitTask).not.toHaveBeenCalled();
+    expect(probeMock).toHaveBeenCalledWith(
+      ["nail polish", "manicure"], "coverr", "cv-key", "9:16",
+    );
+  });
+
+  it("submits when at least one probed term has usable clips", async () => {
+    statusMock.mockReturnValue({ ok: true, gated: true, keyPresent: true, alternative: null });
+    probeMock.mockResolvedValue({
+      probes: new Map([
+        ["nail polish", { state: "empty", clips: 0, term: "nail polish" }],
+        ["manicure", { state: "ok", clips: 4, term: "manicure" }],
+      ]),
+      failures: [],
+    });
+    const res = await POST(req(BASE_BODY));
+    expect(res.status).toBe(200);
+    expect(mpt.submitTask).toHaveBeenCalledTimes(1);
+  });
+
+  it("never blocks on probe failures (engine will surface the truth)", async () => {
+    statusMock.mockReturnValue({ ok: true, gated: true, keyPresent: true, alternative: null });
+    probeMock.mockResolvedValue({ probes: new Map(), failures: ["nail polish", "manicure"] });
+    const res = await POST(req(BASE_BODY));
+    expect(res.status).toBe(200);
+    expect(mpt.submitTask).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(logActivity)).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "probe", ok: false }),
+    );
+  });
+
+  it("skips the terms probe when no terms were submitted", async () => {
+    statusMock.mockReturnValue({ ok: true, gated: true, keyPresent: true, alternative: null });
+    const res = await POST(req({ ...BASE_BODY, video_terms: undefined }));
+    expect(res.status).toBe(200);
+    expect(probeMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects a missing subject before any other work", async () => {
+    const res = await POST(req({ video_source: "pexels" }));
+    expect(res.status).toBe(400);
+    expect(statusMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects unsupported fields (proxy allowlist)", async () => {
+    const res = await POST(req({ ...BASE_BODY, bogus_field: 1 }));
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as { error: string }).error).toContain("bogus_field");
+  });
+
+  it("maps engine submission failures to 502 with the logged error", async () => {
+    statusMock.mockReturnValue({ ok: true, gated: true, keyPresent: true, alternative: null });
+    probeMock.mockResolvedValue({
+      probes: new Map([["nail polish", { state: "ok", clips: 9, term: "nail polish" }]]),
+      failures: [],
+    });
+    vi.mocked(mpt.submitTask).mockRejectedValueOnce(new Error("engine unreachable"));
+    const res = await POST(req(BASE_BODY));
+    expect(res.status).toBe(502);
+    expect(((await res.json()) as { error: string }).error).toBe("engine unreachable");
+  });
+
   it("hints 'add a key' when no alternative source is configured either", async () => {
-    statusMock.mockResolvedValue({ ok: false, gated: true, keyPresent: false, alternative: null });
+    statusMock.mockReturnValue({ ok: false, gated: true, keyPresent: false, alternative: null });
     const res = await POST(req({ ...BASE_BODY, video_source: "pixabay" }));
     const json = (await res.json()) as { error: string };
     expect(json.error).toContain("Pixabay API key is not configured");
@@ -77,21 +167,25 @@ describe("generate route material-source preflight", () => {
   });
 
   it("submits normally when the selected source has a key", async () => {
-    statusMock.mockResolvedValue({ ok: true, gated: true, keyPresent: true, alternative: null });
+    statusMock.mockReturnValue({ ok: true, gated: true, keyPresent: true, alternative: null });
+    probeMock.mockResolvedValue({
+      probes: new Map([["nail polish", { state: "ok", clips: 9, term: "nail polish" }]]),
+      failures: [],
+    });
     const res = await POST(req(BASE_BODY));
     expect(res.status).toBe(200);
     expect(mpt.submitTask).toHaveBeenCalledTimes(1);
   });
 
   it("does not gate non-stock sources", async () => {
-    statusMock.mockResolvedValue({ ok: true, gated: false, keyPresent: false, alternative: null });
+    statusMock.mockReturnValue({ ok: true, gated: false, keyPresent: false, alternative: null });
     const res = await POST(req({ ...BASE_BODY, video_source: "wavespeed" }));
     expect(res.status).toBe(200);
     expect(mpt.submitTask).toHaveBeenCalledTimes(1);
   });
 
   it("skips the preflight entirely when no source was sent", async () => {
-    statusMock.mockResolvedValue({ ok: false, gated: true, keyPresent: false, alternative: null });
+    statusMock.mockReturnValue({ ok: false, gated: true, keyPresent: false, alternative: null });
     const res = await POST(req({ video_subject: "s" }));
     expect(res.status).toBe(200);
     expect(statusMock).not.toHaveBeenCalled();

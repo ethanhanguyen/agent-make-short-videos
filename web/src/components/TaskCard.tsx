@@ -193,7 +193,7 @@ export function TaskCard({
           <div className="mt-1 flex items-center gap-3 text-[11px] text-muted">
             <span>
               {(() => {
-                const hint = describeTaskError(task?.error ?? "", task?.failed_stage);
+                const hint = describeTaskError(task?.error ?? "", task?.failed_stage, task?.material ?? null);
                 return (
                   <>
                     {hint.message}{" "}
