@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { configBadges } from "@/lib/config";
+import { configBadges, resolveLlmEndpoint } from "@/lib/config";
 import { MPT_API_URL, mpt } from "@/lib/mpt";
 
 export const dynamic = "force-dynamic";
@@ -8,13 +8,18 @@ export const dynamic = "force-dynamic";
 export async function GET() {
   const [badges, engine] = await Promise.all([
     configBadges().catch(() => []),
-    mpt
-      .listTasks(1, 1)
-      .then(() => true)
-      .catch(() => false),
+    (async () => {
+      try {
+        const tasks = await mpt.listTasks(1, 1);
+        return true;
+      } catch {
+        return false;
+      }
+    })(),
   ]);
+  const llm = await resolveLlmEndpoint().catch(() => null);
   return NextResponse.json({
-    engine: { ok: engine, url: MPT_API_URL },
+    engine: { ok: engine, url: MPT_API_URL, model: llm?.model },
     config: badges,
   });
 }

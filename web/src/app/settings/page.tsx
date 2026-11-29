@@ -10,9 +10,26 @@ interface ConfigResponse {
 }
 
 interface Health {
-  engine: { ok: boolean; url: string };
+  engine: { ok: boolean; url: string; model?: string };
   config: { name: string; ok: boolean; hint: string }[];
 }
+
+interface LedgerData {
+  aggregate: {
+    month: { llm: number; serper: number; tasks: number; total: number };
+    allTime: { llm: number; serper: number; tasks: number; total: number };
+    recordsThisMonth: number;
+  };
+  pricing: {
+    llm_per_1m_tokens: Record<string, { input: number; output: number }>;
+    video_sources_per_second: Record<string, number>;
+    tts_per_1k_chars: Record<string, number>;
+    serper_per_1k_queries: number;
+  };
+}
+
+const fmt = (usd: number) =>
+  usd === 0 ? "$0.00" : usd < 0.01 ? "<$0.01" : `$${usd.toFixed(2)}`;
 
 const PROVIDERS = [
   { value: "openai", label: "OpenAI / Vercel AI Gateway (OpenAI-compatible)" },
@@ -68,6 +85,8 @@ export default function SettingsPage() {
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [health, setHealth] = useState<Health | null>(null);
+  const [ledger, setLedger] = useState<LedgerData | null>(null);
+  const [pricesSaved, setPricesSaved] = useState(false);
 
   useEffect(() => {
     Promise.all([
@@ -80,6 +99,10 @@ export default function SettingsPage() {
       fetch("/api/mpt/health")
         .then((r) => r.json())
         .then(setHealth)
+        .catch(() => undefined),
+      fetch("/api/mpt/ledger")
+        .then((r) => r.json())
+        .then((j) => !j.error && setLedger(j))
         .catch(() => undefined),
     ]);
   }, []);
@@ -291,6 +314,90 @@ export default function SettingsPage() {
             />
           </div>
         </div>
+      </section>
+
+      {/* Cost tracking */}
+      <section className="space-y-4 rounded-xl border border-border bg-surface p-4">
+        <div>
+          <h2 className="text-[14px] font-semibold">Cost tracking</h2>
+          <p className="mt-0.5 text-[12px] text-muted">
+            Measured spend (helper LLM calls, Serper) plus per-task estimates.
+            The default stock-footage flow costs only LLM tokens — real money
+            appears only with AI-generated materials or paid TTS.
+          </p>
+        </div>
+        {ledger && (
+          <div className="grid grid-cols-2 gap-3 text-[12px] sm:grid-cols-4">
+            {(
+              [
+                ["LLM (month)", ledger.aggregate.month.llm],
+                ["Serper (month)", ledger.aggregate.month.serper],
+                ["Task estimates (month)", ledger.aggregate.month.tasks],
+                ["All time", ledger.aggregate.allTime.total],
+              ] as const
+            ).map(([label, v]) => (
+              <div key={label} className="rounded-lg border border-border bg-surface2 px-3 py-2">
+                <div className="text-[10px] uppercase tracking-wide text-faint">{label}</div>
+                <div className="mt-0.5 text-[15px] font-semibold tabular-nums">{fmt(v)}</div>
+              </div>
+            ))}
+          </div>
+        )}
+        {ledger && (
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <Label hint="$/1M input tokens">LLM input price</Label>
+              <TextInput
+                type="number"
+                step="0.01"
+                value={ledger.pricing.llm_per_1m_tokens.default.input}
+                onChange={(e) =>
+                  setLedger((l) => {
+                    if (!l) return l;
+                    const next = JSON.parse(JSON.stringify(l)) as LedgerData;
+                    next.pricing.llm_per_1m_tokens.default.input = Number(e.target.value) || 0;
+                    return next;
+                  })
+                }
+              />
+            </div>
+            <div>
+              <Label hint="$/1M output tokens">LLM output price</Label>
+              <TextInput
+                type="number"
+                step="0.01"
+                value={ledger.pricing.llm_per_1m_tokens.default.output}
+                onChange={(e) =>
+                  setLedger((l) => {
+                    if (!l) return l;
+                    const next = JSON.parse(JSON.stringify(l)) as LedgerData;
+                    next.pricing.llm_per_1m_tokens.default.output = Number(e.target.value) || 0;
+                    return next;
+                  })
+                }
+              />
+            </div>
+          </div>
+        )}
+        {ledger && (
+          <div className="flex items-center gap-3">
+            <Button
+              variant="default"
+              onClick={async () => {
+                await fetch("/api/mpt/ledger", {
+                  method: "PUT",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ llm_per_1m_tokens: ledger.pricing.llm_per_1m_tokens }),
+                });
+                setPricesSaved(true);
+                setTimeout(() => setPricesSaved(false), 3000);
+              }}
+            >
+              Save prices
+            </Button>
+            {pricesSaved && <span className="text-[12px] text-ok">✓ Saved</span>}
+          </div>
+        )}
       </section>
 
       {/* Serper */}

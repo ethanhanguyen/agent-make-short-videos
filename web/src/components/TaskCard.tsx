@@ -23,12 +23,14 @@ export function TaskCard({
   taskId,
   subject,
   aspect,
+  estCost,
   onDeleted,
   autoOpen,
 }: {
   taskId: string;
   subject: string;
   aspect: string;
+  estCost?: string;
   onDeleted?: () => void;
   autoOpen?: boolean;
 }) {
@@ -117,6 +119,12 @@ export function TaskCard({
             <span>{aspect}</span>
             <span>·</span>
             <span>{taskId.slice(0, 8)}</span>
+            {estCost && estCost !== "$0.00" && (
+              <>
+                <span>·</span>
+                <span>est {estCost}</span>
+              </>
+            )}
             {phase === "running" && (
               <>
                 <span>·</span>

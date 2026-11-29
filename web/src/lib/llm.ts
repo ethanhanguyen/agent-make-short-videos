@@ -3,6 +3,7 @@
 // engine's config.toml, so our helper layer uses the exact provider MPT uses.
 
 import { resolveLlmEndpoint } from "./config";
+import { record } from "./costServer";
 
 export async function chat(
   messages: { role: string; content: string }[],
@@ -36,10 +37,30 @@ export async function chat(
     });
     const json = (await res.json()) as {
       choices?: { message?: { content?: string } }[];
+      usage?: { prompt_tokens?: number; completion_tokens?: number };
       error?: { message?: string };
     };
     if (!res.ok) {
       throw new Error(json?.error?.message ?? `LLM returned ${res.status}`);
+    }
+    // Measured cost (best effort — must never break the call)
+    if (json.usage) {
+      const { readPricing } = await import("./costServer");
+      const pricing = await readPricing();
+      const p =
+        pricing.llm_per_1m_tokens[ep.model] ?? pricing.llm_per_1m_tokens.default;
+      const cost =
+        ((json.usage.prompt_tokens ?? 0) / 1e6) * p.input +
+        ((json.usage.completion_tokens ?? 0) / 1e6) * p.output;
+      await record({
+        ts: Date.now(),
+        kind: "llm",
+        measured: true,
+        model: ep.model,
+        input_tokens: json.usage.prompt_tokens ?? 0,
+        output_tokens: json.usage.completion_tokens ?? 0,
+        cost: Math.round(cost * 1e6) / 1e6,
+      });
     }
     return json.choices?.[0]?.message?.content?.trim() ?? "";
   } finally {

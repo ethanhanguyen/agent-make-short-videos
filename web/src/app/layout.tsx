@@ -47,6 +47,28 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             </div>
           </header>
           <main className="flex-1">{children}</main>
+          <footer className="border-t border-border py-5">
+            <div className="mx-auto flex max-w-7xl items-center justify-center gap-1.5 px-6 text-[12px] text-faint">
+              <span>Built by</span>
+              <a
+                href="https://speedaitech.com"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-medium text-muted transition-colors hover:text-text"
+              >
+                Speed AI, LLC
+              </a>
+              <span>·</span>
+              <a
+                href="https://speedaitech.com"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="transition-colors hover:text-text"
+              >
+                speedaitech.com
+              </a>
+            </div>
+          </footer>
         </div>
       </body>
     </html>

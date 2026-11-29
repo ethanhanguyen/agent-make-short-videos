@@ -14,10 +14,11 @@ import {
 } from "@/components/ui";
 import { TaskCard } from "@/components/TaskCard";
 import { LANGUAGES, voicesFor } from "@/lib/voices";
+import { estimateTaskCost, formatCost, type Pricing } from "@/lib/cost";
 import type { GenerateTaskRequest, VideoAspect } from "@/lib/mpt";
 
 interface Health {
-  engine: { ok: boolean; url: string };
+  engine: { ok: boolean; url: string; model?: string };
   config: { name: string; ok: boolean; hint: string }[];
 }
 
@@ -47,6 +48,7 @@ function estimateSeconds(script: string): number {
 
 export default function CreatePage() {
   const [health, setHealth] = useState<Health | null>(null);
+  const [pricing, setPricing] = useState<Pricing | null>(null);
 
   // form state
   const [topic, setTopic] = useState("");
@@ -55,6 +57,8 @@ export default function CreatePage() {
   const [videoCount, setVideoCount] = useState(1);
   const [voice, setVoice] = useState(voicesFor("en")[0].value);
   const [subtitles, setSubtitles] = useState(true);
+  // Voice pacing: 0.9–1.1 — slightly slower reads distinctly more human.
+  const [voiceRate, setVoiceRate] = useState(0.95);
 
   // co-pilot state
   const [script, setScript] = useState("");
@@ -85,7 +89,9 @@ export default function CreatePage() {
   const [bgmVolume, setBgmVolume] = useState(0.2);
 
   // tasks
-  const [tasks, setTasks] = useState<{ id: string; subject: string; aspect: string }[]>([]);
+  const [tasks, setTasks] = useState<
+    { id: string; subject: string; aspect: string; est?: string }[]
+  >([]);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
@@ -94,6 +100,10 @@ export default function CreatePage() {
       .then((r) => r.json())
       .then(setHealth)
       .catch(() => setHealth({ engine: { ok: false, url: "unreachable" }, config: [] }));
+    fetch("/api/mpt/ledger")
+      .then((r) => r.json())
+      .then((j) => j.pricing && setPricing(j.pricing))
+      .catch(() => undefined);
   }, []);
 
   const refreshTasks = useCallback(async () => {
@@ -231,6 +241,7 @@ export default function CreatePage() {
       video_aspect: aspect,
       video_count: videoCount,
       voice_name: voice,
+      voice_rate: voiceRate,
       subtitle_enabled: subtitles,
       subtitle_position: subtitlePosition,
       font_size: fontSize,
@@ -254,7 +265,12 @@ export default function CreatePage() {
         return;
       }
       setTasks((t) => [
-        { id: json.data.task_id, subject: topic.trim(), aspect },
+        {
+          id: json.data.task_id,
+          subject: topic.trim(),
+          aspect,
+          est: json.est_display as string | undefined,
+        },
         ...t,
       ]);
     } catch (err) {
@@ -266,6 +282,24 @@ export default function CreatePage() {
 
   const blocking = health?.config.filter((c) => !c.ok) ?? [];
   const est = script ? estimateSeconds(script) : 0;
+
+  // Live pre-flight cost estimate (only meaningful when pricing is loaded)
+  const costEst = useMemo(() => {
+    if (!pricing) return null;
+    return estimateTaskCost(
+      {
+        video_source: source,
+        video_clip_duration: clipDuration,
+        paragraph_number: paragraphNumber,
+        video_count: videoCount,
+        script_chars: script.length,
+        script_words: script.trim().split(/\s+/).filter(Boolean).length,
+        voice_provider: "edge",
+      },
+      pricing,
+      health?.engine.model ?? "default",
+    );
+  }, [pricing, source, clipDuration, paragraphNumber, videoCount, script, health?.engine.model]);
 
   return (
     <div className="mx-auto grid max-w-7xl grid-cols-1 gap-6 px-6 py-6 lg:grid-cols-[420px_1fr]">
@@ -410,6 +444,18 @@ export default function CreatePage() {
           </div>
           <div className="mt-2">
             <Toggle checked={subtitles} onChange={setSubtitles} label="Burn subtitles" />
+          </div>
+          <div className="mt-2">
+            <Label hint={`${voiceRate.toFixed(2)}× — 0.95 reads more human`}>Voice pace</Label>
+            <input
+              type="range"
+              min={0.8}
+              max={1.2}
+              step={0.05}
+              value={voiceRate}
+              onChange={(e) => setVoiceRate(Number(e.target.value))}
+              className="w-full accent-[var(--color-accent)]"
+            />
           </div>
         </div>
 
@@ -562,6 +608,17 @@ export default function CreatePage() {
         >
           {submitting ? <Spinner /> : "🎬"} Generate video
         </Button>
+        {costEst && costEst.total > 0.05 && (
+          <div className="rounded-lg border border-warn/30 bg-warn/10 px-3 py-2 text-[11px] leading-relaxed text-warn">
+            Estimated cost: <b>{formatCost(costEst.total)}</b> per video
+            {costEst.notes.length > 0 && <> — {costEst.notes.join(" · ")}</>}
+          </div>
+        )}
+        {costEst && costEst.total > 0 && costEst.total <= 0.05 && (
+          <div className="text-center text-[11px] text-faint">
+            Est. cost {formatCost(costEst.total)} per video — stock-footage pipeline, only LLM tokens
+          </div>
+        )}
         {submitError && (
           <div className="rounded-lg border border-err/30 bg-err/10 px-3 py-2 text-[12px] text-err">
             {submitError}
@@ -586,6 +643,7 @@ export default function CreatePage() {
             taskId={t.id}
             subject={t.subject}
             aspect={t.aspect}
+            estCost={t.est}
             autoOpen={i === 0}
             onDeleted={() => setTasks((list) => list.filter((x) => x.id !== t.id))}
           />

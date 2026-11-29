@@ -21,11 +21,26 @@ Ranked by impact. The script and the footage matter ~10× more than render setti
   3. AI-generated clips (Seedance/WaveSpeed/…, configured directly in `config.toml`) — unique visuals, but billed per clip. Review before submitting.
 - Image sources + slow zoom motion (`ImageMotion`) are a cheap, surprisingly professional fallback.
 
-## 3. Voice
+## 3. Voice (sounding human, not synthetic)
 
-- Match voice language and gender to the content (the voice list filters by video language).
-- `voice_rate` 0.9–1.0 for narration — the default can feel rushed for documentary-style scripts.
-- Edge TTS is free and good for drafts; Azure Speech voices (`[azure]` in config.toml) are noticeably better for finals.
+Robotic feel is mostly **script rhythm**, not voice quality — fix the writing first:
+
+1. **Write for the ear**: contractions, short spoken sentences, direct address
+   ("you"), no list-speak, one idea per sentence. The script co-pilot now injects
+   these rules automatically (you can override with your own prompt).
+2. **Breath pauses**: insert `[pause: 0.6s]` tags between paragraphs and before
+   key reveals — Edge TTS honors them, and silences read as human timing. The
+   co-pilot adds them by default.
+3. **Pace**: keep voice rate at 0.9–1.05× (the UI's *Voice pace* slider defaults
+   to 0.95). Rushed narration is the #1 "sounds like a machine" tell.
+4. **Voice choice**: match language and gender to content; multilingual neural
+   voices (Ava/Andrew/Emma/Brian) are the most natural free options.
+5. **Provider ladder** (upgrade when quality matters more than cost):
+   - **Edge TTS** — free, good (default)
+   - **Azure Speech** — neural styles, noticeably better (`[azure]` in config.toml)
+   - **ElevenLabs** — the most human TTS available here (`[elevenlabs]` in config.toml)
+   - **Fish Audio / VoxCPM** — voice cloning for a consistent brand voice
+6. **Music bed**: keep BGM at 0.15–0.25 — light music masks synthetic edges.
 
 ## 4. Subtitles & pacing
 

@@ -3,8 +3,10 @@
 
 import { readWebUiSettings } from "./config";
 import { chat } from "./llm";
+import { record } from "./costServer";
 
 const SERPER_URL = "https://google.serper.dev";
+const SERPER_PRICE_PER_QUERY = 1 / 1000; // fallback; ledger uses pricing.json
 
 export interface SerperResult {
   title: string;
@@ -46,6 +48,16 @@ async function serperPost<T>(
     if (!res.ok) {
       throw new Error(json?.message ?? `Serper returned ${res.status}`);
     }
+    // One billable query (best effort)
+    const { readPricing } = await import("./costServer");
+    const pricing = await readPricing();
+    await record({
+      ts: Date.now(),
+      kind: "serper",
+      measured: true,
+      queries: 1,
+      cost: Math.round((pricing.serper_per_1k_queries / 1000) * 1e6) / 1e6,
+    });
     return json as T;
   } finally {
     clearTimeout(timer);
