@@ -68,6 +68,9 @@ const SOURCES = [
   { value: "pexels", label: "Pexels (legacy — keys no longer issued)" },
 ];
 
+/** localStorage key for the topic + applied discovery idea pair (reload-safe). */
+const TOPIC_STATE_KEY = "create:topic-v1";
+
 /** Rough narration duration estimate — language/pause/pace aware. */
 const estimateSeconds = (script: string, voiceRate: number) =>
   estimateNarrationSeconds(script, { voiceRate });
@@ -190,9 +193,36 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
   // Optional live-web grounding for the script (one Serper query per run).
   const [groundContext, setGroundContext] = useState(false);
   // Why-now context from the applied discovery idea, carried into the script.
-  // The applied keyword IS the topic; subject/angle/heat/evidence only steer
-  // the hook. Applied state lives here, cleared on manual edit.
+  // The field holds the chosen subject; the applied idea's keyword anchors
+  // footage terms and its evidence shows in the context card. Detached only
+  // by an explicit × , an enhance-variant pick, or a rewrite that no longer
+  // contains the subject.
   const [appliedIdea, setAppliedIdea] = useState<ScoredIdea | null>(null);
+  // Topic + applied idea survive a reload as one consistent pair. The save
+  // effect waits for hydration so it never overwrites the stored pair with
+  // the initial empty state.
+  const [topicHydrated, setTopicHydrated] = useState(false);
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(TOPIC_STATE_KEY);
+      if (raw) {
+        const saved = JSON.parse(raw) as { topic?: string; appliedIdea?: ScoredIdea | null };
+        if (typeof saved.topic === "string") setTopic(saved.topic);
+        if (saved.appliedIdea) setAppliedIdea(saved.appliedIdea);
+      }
+    } catch {
+      localStorage.removeItem(TOPIC_STATE_KEY); // corrupted → honest empty
+    }
+    setTopicHydrated(true);
+  }, []);
+  useEffect(() => {
+    if (!topicHydrated) return;
+    try {
+      localStorage.setItem(TOPIC_STATE_KEY, JSON.stringify({ topic, appliedIdea }));
+    } catch {
+      // Private mode / quota — topic stays in memory for this session.
+    }
+  }, [topicHydrated, topic, appliedIdea]);
   // User prompt add-ons (co-pilot section): a not-to-do list and opt-in
   // quality bars, composed with the Advanced override into one user block.
   const [avoid, setAvoid] = useState("");
@@ -360,7 +390,13 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
       const r = await fetch("/api/mpt/enhance", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ topic, language }),
+        body: JSON.stringify({
+          topic,
+          language,
+          // With a discovery idea applied, footage terms anchor on its
+          // searchable keyword instead of the (longer) subject title.
+          ...(appliedIdea ? { keyword: appliedIdea.idea.keyword } : {}),
+        }),
       });
       const json = await r.json();
       if (json.error) setEnhanceError(json.error);
@@ -786,11 +822,13 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
             source={source}
             aspect={aspect}
             onApply={(scored) => {
-              // The searchable keyword becomes the topic (drives script seed +
-              // footage terms); hook/angle/why-now/evidence ride along as
-              // why-now context. Applying enables web grounding (the user can
-              // untoggle) and advances to the next step.
-              setTopic(scored.idea.keyword);
+              // The chosen subject (the title the user actually picked)
+              // becomes the topic — it's what the script writer wants as
+              // video_subject. The searchable keyword stays on the applied
+              // idea and anchors footage terms instead. Applying enables web
+              // grounding (the user can untoggle) and advances to the next
+              // step.
+              setTopic(scored.idea.subject);
               setAppliedIdea(scored);
               setGroundContext(true);
               setOpenStep("topic");
@@ -806,6 +844,37 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
           open={openStep === "topic"}
           onToggle={() => toggleStep("topic")}
         >
+          {/* Applied discovery context: the evidence card. The field holds
+              the topic; this card shows the grounding that rides along with
+              it into the script. Detached via ×, an enhance-variant pick, or
+              a rewrite that drops the keyword anchor. */}
+          {appliedIdea && (
+            <div
+              data-testid="applied-idea"
+              className="mb-2 rounded-lg border border-accent/30 bg-accent/5 px-3 py-2 text-[12px]"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="font-medium leading-snug">{appliedIdea.idea.subject}</p>
+                  <p className="mt-0.5 text-[11px] leading-relaxed text-muted">
+                    angle: {appliedIdea.idea.angle || "—"} · why now: {appliedIdea.idea.heat || "—"}
+                    {" · "}evidence: {appliedIdea.evidence.news.length} news item
+                    {appliedIdea.evidence.news.length === 1 ? "" : "s"}
+                    {" · "}footage: {appliedIdea.footageClips} clip
+                    {appliedIdea.footageClips === 1 ? "" : "s"}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  aria-label="Detach discovery context"
+                  onClick={() => setAppliedIdea(null)}
+                  className="shrink-0 text-muted transition-opacity hover:opacity-70"
+                >
+                  ×
+                </button>
+              </div>
+            </div>
+          )}
           <Label hint={`${topic.length}/500`}>Topic or keyword *</Label>
           <TextArea
             rows={2}
@@ -813,8 +882,17 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
             placeholder="e.g. How AI is changing everyday life"
             value={topic}
             onChange={(e) => {
-              setTopic(e.target.value);
-              setAppliedIdea(null); // manual edit invalidates the idea context
+              const next = e.target.value;
+              setTopic(next);
+              // Keep the applied idea while the field still holds the chosen
+              // subject — small refinements preserve the evidence context; a
+              // rewrite that no longer contains it drops it.
+              if (
+                appliedIdea &&
+                !next.toLowerCase().includes(appliedIdea.idea.subject.toLowerCase())
+              ) {
+                setAppliedIdea(null);
+              }
             }}
           />
           <div className="mt-2 flex items-center gap-2">
@@ -851,7 +929,13 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
               {enhance.subjects.map((s, i) => (
                 <button
                   key={i}
-                  onClick={() => setTopic(s)}
+                  onClick={() => {
+                    // Picking an enhanced variant is an explicit topic
+                    // change: detach the discovery card — enhance supplies
+                    // its own hook and footage terms instead.
+                    setTopic(s);
+                    setAppliedIdea(null);
+                  }}
                   className="block w-full rounded-lg border border-border bg-surface2 px-3 py-1.5 text-left text-[12px] transition-colors hover:border-accent/50"
                 >
                   {s}

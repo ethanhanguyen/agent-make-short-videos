@@ -14,9 +14,17 @@ export async function POST(req: NextRequest) {
   let topic = "";
   let language = "";
   try {
-    const body = (await req.json()) as { topic?: string; language?: string };
+    const body = (await req.json()) as {
+      topic?: string;
+      language?: string;
+      keyword?: string;
+    };
     topic = body.topic ?? "";
     language = body.language ?? "";
+    // Optional footage-term anchor: when a discovery idea is applied the
+    // topic field holds its full subject title, but stock-footage search
+    // still wants the short searchable keyword.
+    const keyword = (body.keyword ?? "").trim();
     if (!topic?.trim()) {
       return NextResponse.json({ error: "topic is required" }, { status: 400 });
     }
@@ -32,7 +40,11 @@ export async function POST(req: NextRequest) {
         },
         {
           role: "user",
-          content: `Topic/keyword: "${topic.trim()}"${language ? `\nTarget video language: ${language}` : ""}`,
+          content: `Topic/keyword: "${topic.trim()}"${language ? `\nTarget video language: ${language}` : ""}${
+            keyword
+              ? `\nAnchor the "terms" on this search keyword: "${keyword}"`
+              : ""
+          }`,
         },
       ],
       { temperature: 0.9, maxTokens: ENHANCE_LLM_MAX_TOKENS },
