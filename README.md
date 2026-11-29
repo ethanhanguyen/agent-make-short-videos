@@ -8,9 +8,9 @@ music, and a final MP4 in 9:16 / 16:9 / 1:1 — one click, fully automatic.
 
 | | |
 |---|---|
-| 🎬 **Create** | topic enhancer, script co-pilot with live duration estimate, editable footage terms, live task progress with per-stage labels, inline player + download |
+| 🎬 **Create** | topic enhancer, script co-pilot with live duration estimate, editable footage terms, **footage picker** (preview stock candidates per term, pick the best clip), **my-clips panel** (upload your own footage / render picked clips), live task progress with per-stage labels, inline player + download |
 | 🔍 **Discover** *(optional)* | trending topic ideas for your niche from live Google signals (Serper) distilled by the LLM |
-| ⚙️ **Settings** | LLM provider (Vercel AI Gateway preset), material API keys with rotation, subtitle & codec options, per-service validation badges |
+| ⚙️ **Settings** | LLM provider (Vercel AI Gateway preset), material API keys with rotation **incl. AI-generation sources (WaveSpeed, Seedance, …)**, subtitle & codec options, per-service validation badges |
 | 🌗 **Themes** | interchangeable light/dark UI, persisted, respects system preference |
 
 ## Architecture
@@ -132,6 +132,9 @@ way; leave Base URL empty for native OpenAI.
 - **Topic enhancer** — LLM variants of your topic + a hook line (one click inserts it into the script) + stock-footage-friendly terms; one click to apply.
 - **Script co-pilot** — generate → edit → render, with a live duration estimate (language-, pause- and pace-aware). Optional grounding in live web context (Serper). Fixing a weak script *before* the render is the single biggest quality lever (see [docs/QUALITY.md](docs/QUALITY.md)).
 - **Story ordering** — "Match visuals to script order" (default on): terms follow the narration chronologically and clips stay in story order.
+- **Footage picker** — batch-search stock candidates for every term (Pexels/Pixabay/Coverr), preview each clip inline, pick the best match per beat, and render from your selection. Unpicked terms are skipped; picked clips repeat to cover the narration.
+- **My clips** — upload your own footage (mp4/webm/mov or images with slow-zoom motion) and render from it, ordered the way you arrange it.
+- **AI material sources** — WaveSpeed, Volcengine Seedance, OpenAI image→clip, MuAPI, OFox, Metaso MiniMax, useapi, infistar, Jalapeno — configured in Settings, billed per second, never a default; the engine generates only what the narration needs.
 - **Failure-aware states** — engine-offline banner, config-gap preflight, queue-full (429), "engine restarted, record lost" detection, per-stage error cards with retry guidance, engine warning surfacing (e.g. music generation fallback), live AI-generation sub-phases.
 - **Durable history** — task subjects are persisted locally, so finished and failed tasks survive page reloads and engine restarts.
 - **Everything tunable** — language, aspect, voice, video count, script paragraphs, prompt override, material source, clip duration, concat/transition mode, subtitle styling and position, BGM volume — grouped from 2-click simple to full power.

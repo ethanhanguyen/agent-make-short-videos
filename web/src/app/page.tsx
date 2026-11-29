@@ -23,18 +23,22 @@ import {
 import {
   DEFAULT_VOICE_RATE,
   DEFAULT_MATCH_MATERIALS_TO_SCRIPT,
+  DEFAULT_STROKE_WIDTH,
   MAX_PARAGRAPH_OPTION,
   MAX_TERMS_UI,
+  SUBTITLE_BOLD_FONT_SIZE,
   TARGET_DURATION_MAX_S,
   TARGET_DURATION_MIN_S,
   USER_PROMPT_BUDGET_CHARS,
   VOICE_RATE_MAX,
   VOICE_RATE_MIN,
 } from "@/lib/constants";
+import { MATERIAL_SOURCES, getSource } from "@/lib/sources";
+import { isPickableSource, type StockCandidate, type TermSearchResult } from "@/lib/stockSearch";
+import type { LocalMaterialFile, GenerateTaskRequest, VideoAspect } from "@/lib/mpt";
 import type { ScriptMode } from "@/lib/scriptPrompts";
 import { VARIANT_HINTS } from "@/lib/scriptPrompts";
 import { checkNarrativeScript, countParagraphs } from "@/lib/scriptCheck";
-import type { GenerateTaskRequest, VideoAspect } from "@/lib/mpt";
 import { Alert, describeHelperError } from "@/components/ui";
 
 interface Health {
@@ -54,15 +58,14 @@ const ASPECTS: { value: VideoAspect; label: string }[] = [
   { value: "1:1", label: "1:1 · Square" },
 ];
 
-const SOURCES = [
-  { value: "pexels", label: "Pexels (stock, free)" },
-  { value: "pixabay", label: "Pixabay (stock, free)" },
-  { value: "coverr", label: "Coverr (stock, free)" },
-];
-
 /** Rough narration duration estimate — language/pause/pace aware. */
 const estimateSeconds = (script: string, voiceRate: number) =>
   estimateNarrationSeconds(script, { voiceRate });
+
+const SOURCE_OPTIONS = MATERIAL_SOURCES.map((s) => ({
+  value: s.id,
+  label: s.billable ? `${s.label} ⚠️ bills per clip` : s.label,
+}));
 
 export default function CreatePage() {  const [health, setHealth] = useState<Health | null>(null);
   const [pricing, setPricing] = useState<Pricing | null>(null);
@@ -144,9 +147,13 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
   // system-prompt replacement; explainer keeps the legacy generic prompt.
   const [scriptMode, setScriptMode] = useState<ScriptMode>("narrative");
   const [source, setSource] = useState("pexels");
+  // Bold-subtitle preset: bumps the font size inside the 60–70 legibility
+  // window (docs/QUALITY.md §4); stroke width is always sent ≥ 2.
+  const [subtitleBold, setSubtitleBold] = useState(false);
   const [clipDuration, setClipDuration] = useState(4);
   const [concatMode, setConcatMode] = useState<"random" | "sequential">("sequential");
   const [fontSize, setFontSize] = useState(64);
+  const [strokeWidth, setStrokeWidth] = useState(DEFAULT_STROKE_WIDTH);
   const [subtitlePosition, setSubtitlePosition] = useState("two_thirds_bottom");
   const [bgmVolume, setBgmVolume] = useState(0.2);
   // Story ordering: visuals follow the script narration (engine forces
@@ -163,6 +170,145 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
   >([]);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+
+  // Local materials (source === "local"): engine-stored clips, listed with
+  // selection state (ordered = story order), deletable.
+  const [materials, setMaterials] = useState<LocalMaterialFile[]>([]);
+  const [materialsStatus, setMaterialsStatus] = useState<"idle" | "loading" | "ready" | "error">("idle");
+  const [materialsError, setMaterialsError] = useState<string | null>(null);
+  const [selectedMaterials, setSelectedMaterials] = useState<string[]>([]);
+  const [uploadingMaterial, setUploadingMaterial] = useState(false);
+
+  // Footage picker (stock sources): search candidates per term, pick the
+  // best clip per beat, then render from the picked files (local source).
+  const [footageResults, setFootageResults] = useState<TermSearchResult[] | null>(null);
+  const [footageStatus, setFootageStatus] = useState<"idle" | "searching" | "ready" | "error">("idle");
+  const [footageError, setFootageError] = useState<string | null>(null);
+  const [picks, setPicks] = useState<Record<number, StockCandidate>>({});
+  const [picking, setPicking] = useState(false);
+  const [pickError, setPickError] = useState<string | null>(null);
+
+  const refreshMaterials = useCallback(async () => {
+    setMaterialsStatus("loading");
+    setMaterialsError(null);
+    try {
+      const r = await fetch("/api/mpt/materials", { cache: "no-store" });
+      const json = await r.json();
+      if (!r.ok) throw new Error(json?.error ?? "failed to list clips");
+      const files = (json.files ?? []) as LocalMaterialFile[];
+      setMaterials(files);
+      // Default: everything selected, engine-sorted order. New uploads are
+      // appended; manual selection is preserved once the user changes it.
+      setSelectedMaterials((prev) => {
+        if (prev.length === 0) return files.map((f) => f.file);
+        const known = new Set(prev);
+        return [...prev.filter((f) => files.some((x) => x.file === f)),
+          ...files.filter((f) => !known.has(f.file)).map((f) => f.file)];
+      });
+      setMaterialsStatus("ready");
+    } catch (err) {
+      setMaterialsStatus("error");
+      setMaterialsError(err instanceof Error ? err.message : "failed to list clips");
+    }
+  }, []);
+
+  const uploadMaterial = async (file: File) => {
+    setUploadingMaterial(true);
+    setMaterialsError(null);
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      const r = await fetch("/api/mpt/materials", { method: "POST", body: form });
+      const json = await r.json();
+      if (!r.ok) throw new Error(json?.error ?? "upload failed");
+      await refreshMaterials();
+    } catch (err) {
+      setMaterialsError(err instanceof Error ? err.message : "upload failed");
+    } finally {
+      setUploadingMaterial(false);
+    }
+  };
+
+  const deleteMaterial = async (file: string) => {
+    setMaterialsError(null);
+    try {
+      const r = await fetch(`/api/mpt/materials/${encodeURIComponent(file)}`, { method: "DELETE" });
+      const json = await r.json();
+      if (!r.ok) throw new Error(json?.error ?? "delete failed");
+      setSelectedMaterials((prev) => prev.filter((f) => f !== file));
+      await refreshMaterials();
+    } catch (err) {
+      setMaterialsError(err instanceof Error ? err.message : "delete failed");
+    }
+  };
+
+  /** Search stock candidates for every footage term (current source/aspect). */
+  const runFootageSearch = async () => {
+    if (terms.length === 0 || footageStatus === "searching") return;
+    setFootageStatus("searching");
+    setFootageError(null);
+    setPicks({});
+    try {
+      const r = await fetch("/api/mpt/footage-search", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          terms,
+          source,
+          aspect,
+          min_duration: clipDuration,
+        }),
+      });
+      const json = await r.json();
+      if (!r.ok) throw new Error(json?.error ?? "footage search failed");
+      setFootageResults(json.results as TermSearchResult[]);
+      setFootageStatus("ready");
+    } catch (err) {
+      setFootageStatus("error");
+      setFootageError(err instanceof Error ? err.message : "footage search failed");
+    }
+  };
+
+  /** Upload every picked clip to the engine, then render from them. */
+  const renderWithPicks = async () => {
+    const chosen = Object.entries(picks).map(([i, c]) => ({
+      term: terms[Number(i)] ?? "",
+      provider: c.provider,
+      url: c.url,
+    }));
+    if (chosen.length === 0 || picking) return;
+    setPicking(true);
+    setPickError(null);
+    try {
+      const r = await fetch("/api/mpt/footage-pick", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ picks: chosen }),
+      });
+      const json = await r.json();
+      if (!r.ok || !Array.isArray(json.files) || json.files.length === 0) {
+        const fail = (json?.failures ?? [{}])[0]?.error;
+        throw new Error(fail || "no picked clip could be saved");
+      }
+      if (json.failures?.length > 0) {
+        setPickError(`${json.failures.length} clip(s) failed to download — they were skipped.`);
+      }
+      await submit({
+        source: "local",
+        materials: (json.files as string[]).map((f) => ({ url: f })),
+        // Picked files already encode the story order; beat matching (which
+        // needs generated terms) does not apply to a local render.
+        matchScript: false,
+        terms: [],
+      });
+      setFootageResults(null);
+      setPicks({});
+    } catch (err) {
+      setPickError(err instanceof Error ? err.message : "pick render failed");
+    } finally {
+      setPicking(false);
+    }
+  };
 
   useEffect(() => {
     fetch("/api/mpt/health")
@@ -217,6 +363,12 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
   useEffect(() => {
     refreshTasks();
   }, [refreshTasks]);
+
+  // Local materials are engine state — (re)load when the source becomes local
+  // and after uploads/deletes via refreshMaterials().
+  useEffect(() => {
+    if (source === "local") refreshMaterials();
+  }, [source, refreshMaterials]);
 
   // "Edit & re-render": hydrate the co-pilot from a finished task's submit-time
   // snapshot (web/data/tasks-index.jsonl via GET /api/mpt/tasks-index).
@@ -567,14 +719,25 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
     setNewTermValue("");
   };
 
-  const submit = async () => {
+  const submit = async (
+    overrides: {
+      source?: string;
+      materials?: { url: string }[];
+      terms?: string[];
+      matchScript?: boolean;
+    } = {},
+  ) => {
     if (!topic.trim()) return;
     setSubmitting(true);
     setSubmitError(null);
+    const effectiveSource = overrides.source ?? source;
+    const effectiveMatch = overrides.matchScript ?? matchScript;
+    const effectiveTerms = overrides.terms ?? terms;
     const body: GenerateTaskRequest = {
       video_subject: topic.trim(),
       ...(script.trim() ? { video_script: script.trim() } : {}),
-      ...(terms.length ? { video_terms: terms } : {}),
+      ...(effectiveTerms.length ? { video_terms: effectiveTerms } : {}),
+      ...(overrides.materials ? { video_materials: overrides.materials } : {}),
       video_language: language,
       video_aspect: aspect,
       video_count: videoCount,
@@ -582,12 +745,13 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
       voice_rate: voiceRate,
       subtitle_enabled: subtitles,
       subtitle_position: subtitlePosition,
-      font_size: fontSize,
+      font_size: subtitleBold ? SUBTITLE_BOLD_FONT_SIZE : fontSize,
+      stroke_width: strokeWidth,
       bgm_volume: bgmVolume,
-      video_source: source,
+      video_source: effectiveSource,
       video_clip_duration: clipDuration,
       video_concat_mode: concatMode,
-      match_materials_to_script: matchScript,
+      match_materials_to_script: effectiveMatch,
       n_threads: 4,
       paragraph_number: paragraphNumber,
       reedit: reediting,
@@ -617,6 +781,25 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
       setSubmitError(err instanceof Error ? err.message : "submit failed");
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  /** Normal Generate click: local source sends the selected clips; anything
+   *  else goes stock/AI as-is. */
+  const submitDefault = async () => {
+    if (source === "local") {
+      if (selectedMaterials.length === 0) {
+        setSubmitError("No clips selected — upload or select at least one clip.");
+        return;
+      }
+      await submit({
+        source: "local",
+        materials: selectedMaterials.map((f) => ({ url: f })),
+        matchScript: false,
+        terms: [],
+      });
+    } else {
+      await submit();
     }
   };
 
@@ -1141,6 +1324,28 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
               +
             </Button>
           </form>
+          {isPickableSource(source) && terms.length > 0 && (
+            <FootagePicker
+              results={footageResults}
+              status={footageStatus}
+              error={footageError}
+              picks={picks}
+              picking={picking}
+              pickError={pickError}
+              onSearch={runFootageSearch}
+              onPick={(termIndex, candidate) =>
+                setPicks((prev) => {
+                  if (prev[termIndex] === candidate) {
+                    const next = { ...prev };
+                    delete next[termIndex];
+                    return next;
+                  }
+                  return { ...prev, [termIndex]: candidate };
+                })
+              }
+              onRender={renderWithPicks}
+            />
+          )}
         </div>
 
         {/* Advanced */}
@@ -1182,19 +1387,65 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
             <Select
               value={source}
               onChange={setSource}
-              options={SOURCES.map((s) => ({ value: s.value, label: s.label }))}
+              options={SOURCE_OPTIONS}
             />
+            {(() => {
+              const src = getSource(source);
+              if (!src) return null;
+              if (src.billable) {
+                return (
+                  <p className="mt-1 text-[11px] text-warn">
+                    {src.hint} Configure its key in Settings. Estimate shows before render.
+                  </p>
+                );
+              }
+              if (src.kind !== "local") return <p className="mt-1 text-[11px] text-muted">{src.hint}</p>;
+              return null;
+            })()}
           </div>
+          {source === "local" && (
+            <LocalMaterialsPanel
+              materials={materials}
+              status={materialsStatus}
+              error={materialsError}
+              selected={selectedMaterials}
+              uploading={uploadingMaterial}
+              onToggle={(file) =>
+                setSelectedMaterials((prev) =>
+                  prev.includes(file) ? prev.filter((f) => f !== file) : [...prev, file],
+                )
+              }
+              onMove={(file, dir) =>
+                setSelectedMaterials((prev) => {
+                  const i = prev.indexOf(file);
+                  const j = i + dir;
+                  if (i < 0 || j < 0 || j >= prev.length) return prev;
+                  const next = [...prev];
+                  [next[i], next[j]] = [next[j], next[i]];
+                  return next;
+                })
+              }
+              onUpload={uploadMaterial}
+              onDelete={deleteMaterial}
+              onRefresh={refreshMaterials}
+            />
+          )}
           <div>
             <Toggle
-              checked={matchScript}
-              onChange={setMatchScript}
-              label="Match visuals to script order"
+              checked={source === "local" ? false : matchScript}
+              onChange={(v) => source !== "local" && setMatchScript(v)}
+              label={
+                source === "local"
+                  ? "Match visuals to script order (n/a — your clip order is used)"
+                  : "Match visuals to script order"
+              }
             />
-            <p className="mt-1 text-[11px] text-muted">
-              Terms follow the narration chronologically and clips stay in story
-              order. Concat mode is forced sequential while enabled.
-            </p>
+            {source !== "local" && (
+              <p className="mt-1 text-[11px] text-muted">
+                Terms follow the narration chronologically and clips stay in story
+                order. Concat mode is forced sequential while enabled.
+              </p>
+            )}
           </div>
           <div>
             <Toggle
@@ -1241,6 +1492,17 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
               />
             </div>
             <div>
+              <Label hint={`${strokeWidth}px`}>Subtitle stroke</Label>
+              <TextInput
+                type="number"
+                min={0}
+                max={6}
+                step={0.5}
+                value={strokeWidth}
+                onChange={(e) => setStrokeWidth(Number(e.target.value))}
+              />
+            </div>
+            <div>
               <Label>Subtitle position</Label>
               <Select
                 value={subtitlePosition}
@@ -1254,6 +1516,11 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
               />
             </div>
           </div>
+          <Toggle
+            checked={subtitleBold}
+            onChange={setSubtitleBold}
+            label={`Bold subtitles (${SUBTITLE_BOLD_FONT_SIZE}px — legible without sound)`}
+          />
           <div>
             <Label hint={bgmVolume.toFixed(2)}>Background music volume</Label>
             <input
@@ -1271,11 +1538,21 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
         <Button
           variant="primary"
           className="w-full py-3 text-[14px]"
-          onClick={submit}
-          disabled={submitting || !topic.trim()}
+          onClick={submitDefault}
+          disabled={
+            submitting ||
+            picking ||
+            !topic.trim() ||
+            (source === "local" && selectedMaterials.length === 0)
+          }
         >
-          {submitting ? <Spinner /> : "🎬"} Generate video
+          {submitting || picking ? <Spinner /> : "🎬"} Generate video
         </Button>
+        {source === "local" && selectedMaterials.length === 0 && (
+          <p className="text-center text-[11px] text-warn">
+            Local source: select or upload at least one clip below the source picker.
+          </p>
+        )}
         {costEst && costEst.total > 0.05 && (
           <div className="rounded-lg border border-warn/30 bg-warn/10 px-3 py-2 text-[11px] leading-relaxed text-warn">
             Estimated cost: <b>{formatCost(costEst.total)}</b> per video
@@ -1318,6 +1595,207 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
           />
         ))}
       </div>
+    </div>
+  );
+}
+
+/** "My clips" panel for video_source="local": upload, preview, order, delete. */
+function LocalMaterialsPanel(props: {
+  materials: LocalMaterialFile[];
+  status: "idle" | "loading" | "ready" | "error";
+  error: string | null;
+  selected: string[];
+  uploading: boolean;
+  onToggle: (file: string) => void;
+  onMove: (file: string, dir: -1 | 1) => void;
+  onUpload: (file: File) => void;
+  onDelete: (file: string) => void;
+  onRefresh: () => void;
+}) {
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  return (
+    <div className="rounded-lg border border-border bg-surface2 p-3">
+      <div className="mb-2 flex items-center justify-between">
+        <span className="text-[12px] font-medium">
+          My clips ({props.selected.length}/{props.materials.length} selected — order = story order)
+        </span>
+        <div className="flex gap-1.5">
+          <input
+            ref={inputRef}
+            type="file"
+            accept="video/*,image/*"
+            multiple
+            className="hidden"
+            onChange={(e) => {
+              const files = Array.from(e.target.files ?? []);
+              e.target.value = "";
+              files.forEach(props.onUpload);
+            }}
+          />
+          <Button variant="ghost" className="px-2 py-1 text-[11px]" onClick={() => inputRef.current?.click()} disabled={props.uploading}>
+            {props.uploading ? <Spinner /> : "＋ Upload"}
+          </Button>
+          <Button variant="ghost" className="px-2 py-1 text-[11px]" onClick={props.onRefresh} disabled={props.status === "loading"}>
+            ↻
+          </Button>
+        </div>
+      </div>
+      {props.error && <Alert tone="error" className="mb-2">{describeHelperError(props.error).message}</Alert>}
+      {props.status === "loading" && <div className="py-2 text-center text-[11px] text-muted"><Spinner /></div>}
+      {props.status === "ready" && props.materials.length === 0 && (
+        <p className="py-2 text-center text-[11px] text-muted">
+          No clips yet — upload mp4/webm/mov files (or images for slow-zoom scenes).
+        </p>
+      )}
+      <div className="max-h-48 space-y-1 overflow-y-auto">
+        {props.materials.map((m) => {
+          const selected = props.selected.includes(m.file);
+          return (
+            <div key={m.file} className="flex items-center gap-1.5 rounded-md border border-border bg-surface px-2 py-1">
+              <input
+                type="checkbox"
+                checked={selected}
+                onChange={() => props.onToggle(m.file)}
+                className="accent-[var(--color-accent)]"
+              />
+              <video
+                src={`/api/mpt/material-stream/${encodeURIComponent(m.file)}`}
+                className="h-8 w-14 shrink-0 rounded object-cover"
+                muted
+                preload="metadata"
+              />
+              <span className="min-w-0 flex-1 truncate text-[11px] text-muted">{m.file}</span>
+              <span className="shrink-0 text-[10px] text-faint">{(m.size / 1e6).toFixed(1)}MB</span>
+              <button
+                onClick={() => props.onMove(m.file, -1)}
+                disabled={!selected}
+                title="Move earlier"
+                className="text-faint transition-colors hover:text-text disabled:opacity-30"
+              >
+                ↑
+              </button>
+              <button
+                onClick={() => props.onMove(m.file, 1)}
+                disabled={!selected}
+                title="Move later"
+                className="text-faint transition-colors hover:text-text disabled:opacity-30"
+              >
+                ↓
+              </button>
+              <button
+                onClick={() => props.onDelete(m.file)}
+                title="Delete clip"
+                className="text-faint transition-colors hover:text-err"
+              >
+                ✕
+              </button>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+/** Candidate-clips picker: per beat, four previewable stock candidates; pick
+ *  one (or leave it to the engine), then render all picks as a local task. */
+function FootagePicker(props: {
+  results: TermSearchResult[] | null;
+  status: "idle" | "searching" | "ready" | "error";
+  error: string | null;
+  picks: Record<number, StockCandidate>;
+  picking: boolean;
+  pickError: string | null;
+  onSearch: () => void;
+  onPick: (termIndex: number, candidate: StockCandidate) => void;
+  onRender: () => void;
+}) {
+  const pickedCount = Object.keys(props.picks).length;
+  return (
+    <div className="mt-3 rounded-lg border border-border bg-surface2 p-3">
+      <div className="flex items-center justify-between gap-2">
+        <div>
+          <div className="text-[12px] font-medium">Pick the best clips</div>
+          <div className="text-[10px] text-faint">
+            Preview candidates per term — the first hit is often not the best shot.
+          </div>
+        </div>
+        <Button
+          variant="ghost"
+          className="shrink-0 px-2 py-1 text-[11px]"
+          onClick={props.onSearch}
+          disabled={props.status === "searching"}
+        >
+          {props.status === "searching" ? <Spinner /> : "🔍"} Search candidates
+        </Button>
+      </div>
+      {props.error && <Alert tone="error" className="mt-2">{describeHelperError(props.error).message}</Alert>}
+      {props.results && props.status === "ready" && (
+        <div className="mt-3 space-y-3">
+          {props.results.map((result, i) => (
+            <div key={i}>
+              <div className="mb-1 flex items-center gap-2">
+                <span className="text-[11px] font-medium text-muted">{result.term}</span>
+                {result.error ? (
+                  <span className="text-[10px] text-warn">{result.error.message}</span>
+                ) : result.candidates.length === 0 ? (
+                  <span className="text-[10px] text-faint">no candidates — try broadening the term</span>
+                ) : (
+                  <span className="text-[10px] text-faint">
+                    {result.candidates.length} candidate{result.candidates.length > 1 ? "s" : ""}{result.cached ? " · cached" : ""}
+                  </span>
+                )}
+              </div>
+              {result.candidates.length > 0 && (
+                <div className="grid grid-cols-4 gap-1.5">
+                  {result.candidates.map((c) => {
+                    const picked = props.picks[i] === c;
+                    return (
+                      <button
+                        key={c.url}
+                        onClick={() => props.onPick(i, c)}
+                        className={`group relative overflow-hidden rounded-md border transition-colors ${
+                          picked ? "border-accent" : "border-border hover:border-accent/50"
+                        }`}
+                        title={`${c.width}×${c.height} · ${c.duration}s${c.creator ? ` · ${c.creator}` : ""}`}
+                      >
+                        <video
+                          src={c.previewUrl}
+                          className="aspect-video w-full bg-black object-cover"
+                          muted
+                          preload="metadata"
+                        />
+                        <span className="absolute bottom-0.5 right-0.5 rounded bg-black/60 px-1 text-[9px] text-white">
+                          {c.duration}s
+                        </span>
+                        {picked && (
+                          <span className="absolute left-0.5 top-0.5 rounded bg-accent px-1 text-[9px] font-medium text-white">
+                            ✓
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          ))}
+          <div className="flex items-center gap-2">
+            <Button
+              variant="primary"
+              className="px-3 py-1.5 text-[12px]"
+              onClick={props.onRender}
+              disabled={props.picking || pickedCount === 0}
+            >
+              {props.picking ? <Spinner /> : "🎬"} Render with {pickedCount} picked clip{pickedCount === 1 ? "" : "s"}
+            </Button>
+            <span className="text-[10px] text-faint">
+              terms without a pick are skipped — picked clips play in order and repeat to cover the narration
+            </span>
+          </div>
+          {props.pickError && <Alert tone="warn" className="mt-2">{props.pickError}</Alert>}
+        </div>
+      )}
     </div>
   );
 }

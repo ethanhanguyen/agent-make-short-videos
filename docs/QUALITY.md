@@ -26,11 +26,15 @@ Ranked by impact. The script and the footage matter ~10× more than render setti
 - **Beat-aligned terms** (on by default): exactly one visual search term per script paragraph,
   in story order — each beat gets its own scene instead of N terms stretched over the whole
   narration. Requires *Match visuals to script order*; the terms route forces it in this mode.
+- **Pick the best clip**: for stock sources the co-pilot has a *footage picker* — search
+  candidates per term, preview each, pick one per beat, render. Selection quality beats
+  accepting the first result.
 - **Stock sources**: Pexels > Pixabay > Coverr in general quality. Configure two sources so you can switch when one returns weak results for a topic.
 - **Niche topics** are the #1 quality killer: stock libraries rarely have good matches. Fixes, in order of cost:
-  1. Broaden the footage terms (edit them in the co-pilot — visual scenes, not abstractions: "city skyline timelapse", not "urbanization").
+  1. Broaden the footage terms (edit them in the co-pilot — visual scenes, not abstractions: "city skyline timelapse", not "urbanization"), then re-search in the picker.
   2. Switch material source.
-  3. AI-generated clips (Seedance/WaveSpeed/…, configured directly in `config.toml`) — unique visuals, but billed per clip. Review before submitting.
+  3. Upload your own clips (*My clips* source) — unique, free, and always on-topic.
+  4. AI-generated clips (WaveSpeed/Seedance/…, configured in Settings) — unique visuals, but billed per second. The engine generates only what the narration needs.
 - Image sources + slow zoom motion (`ImageMotion`) are a cheap, surprisingly professional fallback.
 
 ## 3. Voice (sounding human, not synthetic)

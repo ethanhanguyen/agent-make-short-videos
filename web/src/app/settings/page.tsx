@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { Badge, Button, Label, Select, Spinner, TextInput } from "@/components/ui";
 import type { EngineConfigView } from "@/lib/config";
+import { MATERIAL_SOURCES } from "@/lib/sources";
 
 interface ConfigResponse {
   config: EngineConfigView;
@@ -139,9 +140,7 @@ export default function SettingsPage() {
           llm_provider: c.llm_provider,
           providerValues: { ...providerValues },
           video_source: c.video_source,
-          pexels_api_keys: c.pexels_api_keys,
-          pixabay_api_keys: c.pixabay_api_keys,
-          coverr_api_keys: c.coverr_api_keys,
+          sourceKeys: { ...c.sourceKeys },
           subtitle_provider: c.subtitle_provider,
           video_codec: c.video_codec,
           serper_api_key: data.webui.serper_api_key,
@@ -236,7 +235,9 @@ export default function SettingsPage() {
         <div>
           <h2 className="text-[14px] font-semibold">Video materials</h2>
           <p className="mt-0.5 text-[12px] text-muted">
-            Stock footage source used when a task doesn’t override it.
+            Default footage source when a task doesn’t override it. “My clips”
+            needs no key — upload clips on the Create page. AI sources generate
+            unique footage per term and bill per second of clip.
           </p>
         </div>
         <div>
@@ -244,27 +245,24 @@ export default function SettingsPage() {
           <Select
             value={c.video_source}
             onChange={(v) => update((d) => { d.config.video_source = v; })}
-            options={[
-              { value: "pexels", label: "Pexels" },
-              { value: "pixabay", label: "Pixabay" },
-              { value: "coverr", label: "Coverr" },
-            ]}
+            options={MATERIAL_SOURCES.map((s) => ({
+              value: s.id,
+              label: s.billable ? `${s.label} ⚠️ bills per clip` : s.label,
+            }))}
           />
         </div>
-        {(
-          [
-            ["pexels_api_keys", "Pexels API keys", "key1, key2 (comma = rotation)"],
-            ["pixabay_api_keys", "Pixabay API keys", "key1, key2"],
-            ["coverr_api_keys", "Coverr API keys", "key1, key2"],
-          ] as const
-        ).map(([key, label, placeholder]) => (
+        {/* Key fields come from the registry — no per-source markup here. */}
+        {[...new Set(MATERIAL_SOURCES.flatMap((s) => s.requiredKeys))].map((key) => (
           <div key={key}>
-            <Label hint="comma-separated = key rotation">{label}</Label>
+            <Label hint="comma-separated = key rotation">{key.replace(/_/g, " ")}</Label>
             <TextInput
               type="password"
-              placeholder={placeholder}
-              value={c[key]}
-              onChange={(e) => update((d) => { d.config[key] = e.target.value; })}
+              value={c.sourceKeys[key] ?? ""}
+              onChange={(e) =>
+                update((d) => {
+                  d.config.sourceKeys[key] = e.target.value;
+                })
+              }
             />
           </div>
         ))}

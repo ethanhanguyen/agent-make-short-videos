@@ -19,7 +19,10 @@ export interface ActivityEntry {
     | "generate"
     | "research"
     | "preview"
-    | "engine";
+    | "engine"
+    | "materials"
+    | "footage-search"
+    | "footage-pick";
   /** input topic / niche — no keys or secrets */
   input?: string;
   ok: boolean;

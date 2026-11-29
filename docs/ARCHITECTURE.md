@@ -12,6 +12,7 @@
 │   /api/mpt/* route handlers                                              │
 │   · typed client (lib/mpt.ts) · config I/O (lib/config.ts)               │
 │   · LLM helper (lib/llm.ts) · Serper (lib/serper.ts)                     │
+│   · footage picker (lib/stockSearch.ts + localMaterials.ts)              │
 │   · injects x-api-key · streams artifacts with byte ranges               │
 └──────────────┬───────────────────────────────────────────────────────────┘
                │ HTTP
@@ -62,6 +63,13 @@ materials → 50 rendering → 100 done). Terminal states: `1` complete (stream
 artifacts), `-1` failed (`failed_stage` + `error` shown). A `410` from our proxy
 means the engine lost the record (restart with in-memory state) — the card
 switches to a "record lost" state instead of polling forever.
+
+**Footage picker rides the engine's local pipeline.** Stock candidates are
+searched server-side with the same provider logic the engine uses
+(`lib/stockSearch.ts` mirrors `app/services/material.py`), previewed by the
+browser, and only the picked clips are downloaded and uploaded to the engine's
+`/video_materials` endpoint — the render then runs as a `video_source="local"`
+task in story order. No engine modification, no wasted downloads.
 
 **Helper flows are logged and observable.** Every helper route
 (`research`, `enhance`, `script`, `terms`, `generate`) appends one JSON line

@@ -99,6 +99,53 @@ export const PREVIEW_SAMPLE_TEXT: Record<string, string> = {
 /** Length cap for a variant angle hint appended to the script prompt. */
 export const VARIANT_HINT_MAX_CHARS = 400;
 
+// ── Footage search & pick (stock preview before render) ─────────────────────
+
+/** Candidates returned per footage term in the picker. Four previews fit one
+ *  row and cover the "first result is often not the best shot" case without
+ *  flooding the API quota (each provider call requests 20+ raw results). */
+export const FOOTAGE_CANDIDATES_PER_TERM = 4;
+
+/** Raw per_page requested from the stock APIs — must exceed the candidate
+ *  count because aspect/duration filtering drops most results
+ *  (engine parity: pexels per_page=20, material.py:433). */
+export const FOOTAGE_SEARCH_RAW_PAGE = 20;
+
+/** Stock search HTTP budget — the engine allows (30, 60)s connect/read
+ *  (material.py:437); the picker is interactive, so a tighter server cap
+ *  fails fast into a visible retry hint instead of a long spinner. */
+export const FOOTAGE_SEARCH_TIMEOUT_MS = 20_000;
+
+/** In-memory TTL cache for stock searches (per provider+term+aspect). Stock
+ *  libraries change slowly; the engine's own cache keeps results 24h
+ *  (app/services/cache_manager.py) — a short TTL avoids duplicate API calls
+ *  while iterating terms without ever serving stale misses after edits. */
+export const FOOTAGE_SEARCH_CACHE_TTL_MS = 10 * 60 * 1000;
+
+/** Terms cap for one pick submission. Mirrors MAX_TERMS_UI; the engine's
+ *  local-materials path accepts any list but every entry becomes a rendered
+ *  clip, so the cap doubles as a runaway-cost guard. */
+export const PICK_MAX_TERMS = 50;
+
+/** Upload caps — engine parity: app/services/material_upload.py:17-18. */
+export const PICK_VIDEO_UPLOAD_MAX_BYTES = 200 * 1024 * 1024;
+export const PICK_IMAGE_UPLOAD_MAX_BYTES = 20 * 1024 * 1024;
+
+/** Server-side download budget for one picked clip (stock CDNs serve a
+ *  1080p mp4 in seconds; the budget covers slow links without hanging the
+ *  request forever). */
+export const PICK_DOWNLOAD_TIMEOUT_MS = 120_000;
+
+// ── Subtitles (docs/QUALITY.md §4: bold + legible by default) ───────────────
+
+/** Stroke width the app sends for every task — legibility over bright
+ *  footage; the engine default is 1.5 (app/models/schema.py). */
+export const DEFAULT_STROKE_WIDTH = 2;
+
+/** Font size for the one-click "Bold subtitles" preset (1080×1920 window is
+ *  60–70 per docs/QUALITY.md). */
+export const SUBTITLE_BOLD_FONT_SIZE = 66;
+
 /** UI cap on footage terms — parity with the terms route's clamp
  *  (engine accepts the array unbounded; the route clamps amount to 50). */
 export const MAX_TERMS_UI = 50;

@@ -14,16 +14,24 @@ export const DEFAULT_PRICING: Pricing = {
     "zai/glm-5.3-flash": { input: 0.2, output: 0.6 },
     default: { input: 0.5, output: 1.5 },
   },
-  // Free stock sources are $0; AI-generation sources bill per second of clip.
+  // Free stock/local sources are $0; AI-generation sources bill per second of
+  // clip (estimates — editable in Settings; an unknown source yields a $0
+  // estimate plus a warning note, never a silent cost).
   video_sources_per_second: {
     pexels: 0,
     pixabay: 0,
     coverr: 0,
     local: 0,
+    aigei: 0,
     openai_image: 0.04,
     wavespeed: 0.06,
     ofox: 0.08,
     volcengine_seedance: 0.1,
+    muapi: 0.1,
+    metaso_minimax: 0.1,
+    infistar: 0.08,
+    jalapeno: 0.1,
+    useapi: 0.05,
   },
   tts_per_1k_chars: {
     edge: 0,
@@ -98,6 +106,11 @@ export function estimateTaskCost(
     notes.push(
       `~${clips} clip${clips > 1 ? "s" : ""} × ${(input.video_clip_duration ?? 4)}s × $${perSecond.toFixed(2)}/s (AI source)`,
     );
+  }
+  if (input.video_source && !(input.video_source in pricing.video_sources_per_second)) {
+    // Unknown source: the honest default is "not priced", surfaced, never a
+    // silent $0 — paid sources must not hide behind a missing pricing entry.
+    notes.push(`source "${input.video_source}" has no price entry — set one in Settings`);
   }
 
   // --- TTS ---

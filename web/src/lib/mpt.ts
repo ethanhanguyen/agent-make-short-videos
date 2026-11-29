@@ -59,6 +59,11 @@ export interface GenerateTaskRequest {
   video_clip_speed?: number;
   video_count?: number;
   video_source?: string;
+  /** Local materials (video_source="local") — file names inside the engine's
+   *  local_videos storage, in story order. Engine parity:
+   *  app/models/schema.py:132 (List[MaterialInfo]; only `url` is honored for
+   *  local files — video.py:2131-2138 resolves it inside local_videos). */
+  video_materials?: { url: string }[];
   video_language?: string;
   voice_name?: string;
   voice_volume?: number;
@@ -141,7 +146,9 @@ async function engineFetch<T>(
     const res = await fetch(`${MPT_API_URL}${path}`, {
       ...init,
       headers: {
-        ...(init?.body ? { "Content-Type": "application/json" } : {}),
+        ...(init?.body && !(init.body instanceof FormData)
+          ? { "Content-Type": "application/json" }
+          : {}),
         ...(MPT_API_KEY ? { "x-api-key": MPT_API_KEY } : {}),
         ...init?.headers,
       },
@@ -165,12 +172,40 @@ export interface SubmitResult {
   task_id: string;
 }
 
+// ── Local materials (video_source="local") ──────────────────────────────────
+
+/** Engine parity: GET /api/v1/video_materials (controllers/v1/video.py:452). */
+export interface LocalMaterialFile {
+  name: string;
+  size: number;
+  file: string;
+}
+
+/** Engine parity: POST /api/v1/video_materials stores uploads as
+ *  `<uuid-hex><ext>` (app/services/material_upload.py:302). */
 export const mpt = {
   /** Submit a full video generation task. */
   submitTask(body: GenerateTaskRequest) {
     return engineFetch<{ data: SubmitResult }>("/api/v1/videos", {
       method: "POST",
       body: JSON.stringify(body),
+    });
+  },
+
+  /** List locally uploaded material files (sorted, engine-side). */
+  listLocalMaterials() {
+    return engineFetch<{ data: { files: LocalMaterialFile[] } }>(
+      "/api/v1/video_materials",
+    );
+  },
+
+  /** Multipart upload of one local material file. The browser-facing proxy
+   *  builds the FormData; this just forwards it (multipart must NOT get a
+   *  Content-Type header — the boundary is set by the runtime). */
+  uploadLocalMaterial(form: FormData) {
+    return engineFetch<{ data: { file: string } }>("/api/v1/video_materials", {
+      method: "POST",
+      body: form,
     });
   },
 

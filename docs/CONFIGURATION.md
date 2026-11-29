@@ -36,7 +36,7 @@ Only the **selected** provider's keys are written; the others are left as-is.
 
 | Key | Notes |
 | --- | --- |
-| `video_source` | `pexels` · `pixabay` · `coverr` (free stock; AI-generation sources exist in the engine but are not default-exposed — they bill per clip) |
+| `video_source` | `pexels` · `pixabay` · `coverr` · `aigei` (stock), `local` (uploaded clips / footage-pick results), AI-generation sources: `wavespeed` · `volcengine_seedance` · `openai_image` · `muapi` · `ofox` · `metaso_minimax` · `useapi` · `infistar` · `jalapeno` (billed per second; never a default). `codex_image` / `loomloom` require an interactive OAuth flow and are not exposed. |
 | `pexels_api_keys` · `pixabay_api_keys` · `coverr_api_keys` | TOML arrays; comma-separated input = key rotation |
 
 ### Render & subtitles

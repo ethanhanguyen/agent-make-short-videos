@@ -4,6 +4,9 @@ import { readPricing, record } from "@/lib/costServer";
 import { estimateTaskCost, formatCost } from "@/lib/cost";
 import { estimateNarrationSeconds, resolveVoiceProvider } from "@/lib/narration";
 import { resolveLlmEndpoint } from "@/lib/config";
+import { isSupportedSource } from "@/lib/sources";
+import { safeMaterialFilename } from "@/lib/localMaterials";
+import { PICK_MAX_TERMS } from "@/lib/constants";
 import { recordTask } from "@/lib/tasksIndex";
 import { logActivity } from "@/lib/activity";
 
@@ -25,6 +28,7 @@ const ALLOWED_KEYS = new Set([
   "video_clip_speed",
   "video_count",
   "video_source",
+  "video_materials",
   "video_language",
   "voice_name",
   "voice_volume",
@@ -70,6 +74,44 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    // video_source must be a registry source (mirrors the engine's
+    // _SUPPORTED_VIDEO_SOURCES minus the OAuth-only providers we don't expose).
+    if (body.video_source !== undefined && !isSupportedSource(String(body.video_source))) {
+      return NextResponse.json(
+        { error: `unsupported video_source "${String(body.video_source)}"` },
+        { status: 400 },
+      );
+    }
+    // Local materials: plain stored filenames only (the engine resolves each
+    // url inside engine/storage/local_videos — video.py:2131-2138). Validate
+    // shape, count and name safety here so a malicious body can never probe
+    // the engine's filesystem through this route.
+    let video_materials: { url: string }[] | undefined;
+    if (body.video_materials !== undefined) {
+      if (!Array.isArray(body.video_materials) || body.video_materials.length === 0) {
+        return NextResponse.json({ error: "video_materials must be a non-empty array" }, { status: 400 });
+      }
+      if (body.video_materials.length > PICK_MAX_TERMS) {
+        return NextResponse.json(
+          { error: `video_materials exceeds the ${PICK_MAX_TERMS} clip cap` },
+          { status: 400 },
+        );
+      }
+      const urls: string[] = [];
+      for (const m of body.video_materials) {
+        const url = m && typeof m === "object" ? (m as Record<string, unknown>).url : undefined;
+        if (typeof url !== "string") {
+          return NextResponse.json({ error: "video_materials entries must be {url: string}" }, { status: 400 });
+        }
+        const safe = safeMaterialFilename(url);
+        if (!safe) {
+          return NextResponse.json({ error: `invalid material filename "${url.slice(0, 80)}"` }, { status: 400 });
+        }
+        urls.push(safe);
+      }
+      video_materials = urls.map((url) => ({ url }));
+    }
+
     // Server-side guardrails on the fields that can get expensive.
     const video_count = Math.min(Math.max(Number(body.video_count) || 1, 1), 5);
     const video_clip_duration = Math.min(
@@ -89,6 +131,7 @@ export async function POST(req: NextRequest) {
       ...(body.video_clip_speed ? { video_clip_speed: Number(body.video_clip_speed) } : {}),
       video_count,
       ...(body.video_source ? { video_source: String(body.video_source) } : {}),
+      ...(video_materials ? { video_materials } : {}),
       ...(body.video_language ? { video_language: String(body.video_language) } : {}),
       ...(body.voice_name ? { voice_name: String(body.voice_name) } : {}),
       ...(body.voice_volume !== undefined ? { voice_volume: Number(body.voice_volume) } : {}),
@@ -178,6 +221,7 @@ export async function POST(req: NextRequest) {
         est_cost: est.total,
         match_materials: match,
         reedit,
+        ...(video_materials ? { materials: video_materials.length } : {}),
       },
     });
     return NextResponse.json({

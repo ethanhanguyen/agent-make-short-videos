@@ -11,6 +11,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { parse, stringify } from "smol-toml";
 import { ENGINE_DIR } from "./mpt";
+import { MATERIAL_SOURCES, sourceKeysConfigured } from "./sources";
 
 const configTomlPath = path.resolve(ENGINE_DIR, "config.toml");
 const webuiJsonPath = path.resolve(ENGINE_DIR, "webui.json");
@@ -26,7 +27,8 @@ export const LLM_PROVIDERS = [
   { id: "gemini", label: "Google Gemini", key: "gemini_api_key", base_url: null, model: "gemini_model_name" },
 ] as const;
 
-/** Keys we manage, with their TOML location resolved on read. */
+/** Keys we manage, with their TOML location resolved on read. Material-source
+ *  keys come from the registry (lib/sources.ts) so the two lists can't drift. */
 const MANAGED_KEYS = [
   "llm_provider",
   "openai_api_key", "openai_base_url", "openai_model_name",
@@ -34,8 +36,9 @@ const MANAGED_KEYS = [
   "deepseek_api_key", "deepseek_base_url", "deepseek_model_name",
   "moonshot_api_key", "moonshot_base_url", "moonshot_model_name",
   "gemini_api_key", "gemini_model_name",
-  "video_source", "pexels_api_keys", "pixabay_api_keys", "coverr_api_keys",
+  "video_source",
   "subtitle_provider", "video_codec",
+  ...new Set(MATERIAL_SOURCES.flatMap((s) => s.requiredKeys)),
 ] as const;
 
 type ManagedKey = (typeof MANAGED_KEYS)[number];
@@ -83,9 +86,9 @@ export interface EngineConfigView {
   llm_provider: string;
   providerValues: Record<string, Record<string, string>>;
   video_source: string;
-  pexels_api_keys: string;
-  pixabay_api_keys: string;
-  coverr_api_keys: string;
+  /** Every registry-managed source key, read from config.toml (comma-joined
+   *  for array keys). Drives the settings form and the validation badges. */
+  sourceKeys: Record<string, string>;
   subtitle_provider: string;
   video_codec: string;
 }
@@ -94,6 +97,7 @@ export async function readEngineConfig(): Promise<EngineConfigView> {
   const raw = await readFile(configTomlPath, "utf8");
   const cfg = parse(raw) as Toml;
   const s = (k: ManagedKey) => asString(getRaw(cfg, k));
+  const sourceKeyNames = [...new Set(MATERIAL_SOURCES.flatMap((p) => p.requiredKeys))];
   return {
     llm_provider: s("llm_provider") || "openai",
     providerValues: Object.fromEntries(
@@ -107,9 +111,7 @@ export async function readEngineConfig(): Promise<EngineConfigView> {
       ]),
     ),
     video_source: s("video_source") || "pexels",
-    pexels_api_keys: keysToString(getRaw(cfg, "pexels_api_keys")),
-    pixabay_api_keys: keysToString(getRaw(cfg, "pixabay_api_keys")),
-    coverr_api_keys: keysToString(getRaw(cfg, "coverr_api_keys")),
+    sourceKeys: Object.fromEntries(sourceKeyNames.map((k) => [k, keysToString(getRaw(cfg, k))])),
     subtitle_provider: s("subtitle_provider") || "edge",
     video_codec: s("video_codec") || "libx264",
   };
@@ -120,9 +122,8 @@ export interface EngineConfigPatch {
   /** key → value for the selected provider only; unlisted providers untouched */
   providerValues?: Record<string, string>;
   video_source?: string;
-  pexels_api_keys?: string;
-  pixabay_api_keys?: string;
-  coverr_api_keys?: string;
+  /** source config key → raw string (comma-separated for array keys) */
+  sourceKeys?: Record<string, string>;
   subtitle_provider?: string;
   video_codec?: string;
 }
@@ -143,12 +144,17 @@ export async function writeEngineConfig(patch: EngineConfigPatch): Promise<void>
     }
   }
   if (patch.video_source !== undefined) setRaw(cfg, "video_source", patch.video_source);
-  if (patch.pexels_api_keys !== undefined)
-    setRaw(cfg, "pexels_api_keys", strToKeys(patch.pexels_api_keys));
-  if (patch.pixabay_api_keys !== undefined)
-    setRaw(cfg, "pixabay_api_keys", strToKeys(patch.pixabay_api_keys));
-  if (patch.coverr_api_keys !== undefined)
-    setRaw(cfg, "coverr_api_keys", strToKeys(patch.coverr_api_keys));
+  // Array keys (comma-separated in the UI) are written back as real TOML
+  // arrays so key rotation keeps working engine-side.
+  if (patch.sourceKeys) {
+    const arrayKeys = new Set(
+      MATERIAL_SOURCES.flatMap((p) => p.requiredKeys).filter((k) => k.endsWith("_api_keys")),
+    );
+    for (const [key, value] of Object.entries(patch.sourceKeys)) {
+      if (value === undefined) continue;
+      setRaw(cfg, key, arrayKeys.has(key) ? strToKeys(value) : value);
+    }
+  }
   if (patch.subtitle_provider !== undefined)
     setRaw(cfg, "subtitle_provider", patch.subtitle_provider);
   if (patch.video_codec !== undefined) setRaw(cfg, "video_codec", patch.video_codec);
@@ -224,6 +230,8 @@ export async function configBadges(): Promise<
 > {
   const cfg = await readEngineConfig();
   const llmEndpoint = await resolveLlmEndpoint();
+  const configured = sourceKeysConfigured(cfg.video_source, cfg.sourceKeys);
+  const source = MATERIAL_SOURCES.find((s) => s.id === cfg.video_source);
   return [
     {
       name: "LLM provider",
@@ -232,12 +240,15 @@ export async function configBadges(): Promise<
     },
     {
       name: "Video material source",
-      ok:
-        (cfg.video_source === "pexels" && !!cfg.pexels_api_keys) ||
-        (cfg.video_source === "pixabay" && !!cfg.pixabay_api_keys) ||
-        (cfg.video_source === "coverr" && !!cfg.coverr_api_keys) ||
-        !["pexels", "pixabay", "coverr"].includes(cfg.video_source),
-      hint: `source "${cfg.video_source}" needs its API key in settings`,
+      ok: configured,
+      hint: !source
+        ? `unknown source "${cfg.video_source}"`
+        : source.kind === "local"
+          ? "upload clips on the Create page"
+          : source.requiredKeys
+              .filter((k) => !(cfg.sourceKeys[k] ?? "").trim())
+              .map((k) => `set "${k}" in settings`)
+              .join(", ") || source.hint,
     },
     {
       name: "Voiceover (Edge TTS)",
