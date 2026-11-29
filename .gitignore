@@ -22,3 +22,6 @@ web/data/
 # Activity log (local only)
 .activity.jsonl
 web/.activity.jsonl
+
+# Voice-preview clip cache (local only)
+web/.cache/
