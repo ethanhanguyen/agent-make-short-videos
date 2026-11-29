@@ -2,7 +2,6 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Badge,
   Button,
   Collapsible,
   Label,
@@ -34,18 +33,15 @@ import {
 import type { ScriptMode } from "@/lib/scriptPrompts";
 import { VARIANT_HINTS } from "@/lib/scriptPrompts";
 import { checkNarrativeScript, countParagraphs } from "@/lib/scriptCheck";
+import { DiscoverPanel } from "@/components/DiscoverPanel";
+import type { DiscoveryIdea } from "@/lib/discovery";
+import { CONTEXT_HINT_MAX_CHARS } from "@/lib/constants";
 import type { GenerateTaskRequest, VideoAspect } from "@/lib/mpt";
 import { Alert, describeHelperError } from "@/components/ui";
 
 interface Health {
   engine: { ok: boolean; url: string; model?: string };
   config: { name: string; ok: boolean; hint: string }[];
-}
-
-interface Idea {
-  subject: string;
-  angle: string;
-  heat: string;
 }
 
 const ASPECTS: { value: VideoAspect; label: string }[] = [
@@ -130,11 +126,6 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
   } | null>(null);
   const [enhanceError, setEnhanceError] = useState<string | null>(null);
   const [enhancing, setEnhancing] = useState(false);
-  const [niche, setNiche] = useState("");
-  const [ideas, setIdeas] = useState<Idea[] | null>(null);
-  const [ideasAsOf, setIdeasAsOf] = useState<string>("");
-  const [discovering, setDiscovering] = useState(false);
-  const [discoverError, setDiscoverError] = useState<string | null>(null);
   const [serperOk, setSerperOk] = useState<boolean | null>(null);
 
   // advanced
@@ -155,7 +146,8 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
   // Optional live-web grounding for the script (one Serper query per run).
   const [groundContext, setGroundContext] = useState(false);
   // Why-now context from the applied discovery idea, carried into the script.
-  const [appliedIdea, setAppliedIdea] = useState<Idea | null>(null);
+  // The applied keyword IS the topic; subject/angle/heat only steer the hook.
+  const [appliedIdea, setAppliedIdea] = useState<DiscoveryIdea | null>(null);
 
   // tasks
   const [tasks, setTasks] = useState<
@@ -279,33 +271,6 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
     }
   };
 
-  const runDiscover = async () => {
-    if (!niche.trim()) return;
-    setDiscovering(true);
-    setIdeas(null);
-    setDiscoverError(null);
-    try {
-      const r = await fetch("/api/mpt/research", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ niche }),
-      });
-      const json = await r.json();
-      if (json.error) {
-        setDiscoverError(json.error);
-        if (json.code === "serper_not_configured") setSerperOk(false);
-      } else {
-        setIdeas(json.ideas);
-        setIdeasAsOf(json.asOf);
-        setSerperOk(true);
-      }
-    } catch (err) {
-      setDiscoverError(err instanceof Error ? err.message : "network error");
-    } finally {
-      setDiscovering(false);
-    }
-  };
-
   const runScript = async () => {
     if (!topic.trim()) return;
     setScriptStatus("loading");
@@ -324,7 +289,9 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
           voice_rate: voiceRate,
           ...(appliedIdea
             ? {
-                context_hint: `angle: ${appliedIdea.angle} · why now: ${appliedIdea.heat}`,
+                context_hint:
+                  `hook: ${appliedIdea.subject} · angle: ${appliedIdea.angle}` +
+                  ` · why now: ${appliedIdea.heat}`,
               }
             : {}),
         }),
@@ -474,7 +441,11 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
               voice_rate: voiceRate,
               variant_hint: v.id,
               ...(appliedIdea
-                ? { context_hint: `angle: ${appliedIdea.angle} · why now: ${appliedIdea.heat}` }
+                ? {
+                    context_hint:
+                      `hook: ${appliedIdea.subject} · angle: ${appliedIdea.angle}` +
+                      ` · why now: ${appliedIdea.heat}`,
+                  }
                 : {}),
             }),
           }).then(async (r) => {
@@ -677,69 +648,17 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
         )}
 
         {/* Discover */}
-        <div className="rounded-xl border border-border bg-surface p-4">
-          <div className="mb-2 flex items-center justify-between">
-            <span className="text-[13px] font-medium">Discover trending topics</span>
-            <Badge tone={serperOk === false ? "warn" : "neutral"}>
-              {serperOk === false ? "Serper key missing" : "Serper"}
-            </Badge>
-          </div>
-          {serperOk === false && (
-            <Alert tone="warn" action={{ label: "Fix in Settings", href: "/settings" }} className="mb-2">
-              Topic discovery needs a free Serper API key (2,500 free queries at serper.dev).
-            </Alert>
-          )}
-          <div className="flex gap-2">
-            <TextInput
-              placeholder="Your niche, e.g. AI tools"
-              value={niche}
-              onChange={(e) => setNiche(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && runDiscover()}
-            />
-            <Button onClick={runDiscover} disabled={discovering || !niche.trim()}>
-              {discovering ? <Spinner /> : "Find"}
-            </Button>
-          </div>
-          {discoverError && (
-            <Alert
-              tone="error"
-              className="mt-2"
-              action={discoverError.includes("Serper") ? { label: "Fix in Settings", href: "/settings" } : undefined}
-            >
-              {describeHelperError(discoverError).message}
-            </Alert>
-          )}
-          {ideas && ideas.length > 0 && (
-            <div className="mt-3 space-y-1.5">
-              {ideas.map((idea, i) => (
-                <button
-                  key={i}
-                  onClick={() => {
-                    setTopic(idea.subject);
-                    setAppliedIdea(idea); // angle/heat carried into the script
-                  }}
-                  className="fade-up block w-full rounded-lg border border-border bg-surface2 px-3 py-2 text-left transition-colors hover:border-accent/50"
-                >
-                  <div className="text-[13px] font-medium">{idea.subject}</div>
-                  <div className="mt-0.5 line-clamp-2 text-[11px] text-muted">
-                    {idea.angle}
-                    {idea.heat ? ` — 🔥 ${idea.heat}` : ""}
-                  </div>
-                </button>
-              ))}
-              {ideasAsOf && (
-                <div className="text-right text-[10px] text-faint">
-                  search signals as of {new Date(ideasAsOf).toLocaleTimeString()}
-                </div>
-              )}
-            </div>
-          )}
-          {ideas && ideas.length === 0 && (
-            <div className="mt-2 text-[11px] text-muted">
-              No ideas surfaced — try a broader niche.
-            </div>
-          )}
-        </div>
+        <DiscoverPanel
+          serperOk={serperOk}
+          appliedKeyword={appliedIdea?.keyword ?? null}
+          onApply={(scored) => {
+            // The searchable keyword becomes the topic (drives script seed +
+            // footage terms); the hook-title/angle ride along as why-now
+            // context. Applied state lives here, cleared on manual edit.
+            setTopic(scored.idea.keyword);
+            setAppliedIdea(scored.idea);
+          }}
+        />
 
         {/* Topic */}
         <div className="rounded-xl border border-border bg-surface p-4">

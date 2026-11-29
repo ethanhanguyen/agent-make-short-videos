@@ -25,3 +25,4 @@ web/.activity.jsonl
 
 # Voice-preview clip cache (local only)
 web/.cache/
+web/coverage/

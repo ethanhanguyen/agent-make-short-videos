@@ -102,3 +102,40 @@ export const VARIANT_HINT_MAX_CHARS = 400;
 /** UI cap on footage terms — parity with the terms route's clamp
  *  (engine accepts the array unbounded; the route clamps amount to 50). */
 export const MAX_TERMS_UI = 50;
+
+// ── Discovery (ranked bet cards) ────────────────────────────────────────────
+// Every knob here is a scoring/signal tunable: change it in one place and the
+// score breakdown the UI shows follows. No discovery numbers live in routes.
+
+/** Serper news + web results per discovery run. Two billable queries total. */
+export const DISCOVERY_NEWS_RESULTS = 8;
+export const DISCOVERY_WEB_RESULTS = 10;
+/** Serper relative time window for the news lane. */
+export const DISCOVERY_NEWS_WINDOW = "7d";
+/** People-also-ask questions pulled into the fact block. */
+export const DISCOVERY_PAA_RESULTS = 6;
+/** Ideas the discovery LLM must return. */
+export const DISCOVERY_MAX_IDEAS = 6;
+/** News older than this contributes zero freshness (days). */
+export const DISCOVERY_FRESHNESS_MAX_AGE_DAYS = 14;
+/** Age (days) at/below which freshness is a perfect 1.0. */
+export const DISCOVERY_FRESHNESS_FULL_DAYS = 2;
+/** News with no parsable date scores this neutral freshness (unknown ≠ fresh,
+ *  but shouldn't bury an idea the LLM grounded in other signals). */
+export const DISCOVERY_FRESHNESS_UNKNOWN = 0.5;
+/** Matched signal queries needed for demand to saturate at 1.0. */
+export const DISCOVERY_DEMAND_FULL_SCALE = 4;
+/** Score weights — sum to 1 so score stays on a 0-100 scale. */
+export const DISCOVERY_WEIGHTS = {
+  demand: 0.4,
+  freshness: 0.35,
+  specificity: 0.25,
+} as const;
+/** UI cap on the why-now context hint appended to the script prompt. */
+export const CONTEXT_HINT_MAX_CHARS = 400;
+
+/** Footage feasibility probe: keywords checked against Pexels per idea
+ *  (free API, engine's own key). per_page keeps responses tiny — only the
+ *  count matters, never the clips themselves. */
+export const FOOTAGE_PROBE_PER_PAGE = 1;
+export const FOOTAGE_PROBE_TIMEOUT_MS = 10_000;

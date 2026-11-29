@@ -12,7 +12,7 @@ import {
   checkNarrativeScript,
   insertParagraphPauses,
 } from "@/lib/scriptCheck";
-import { USER_PROMPT_BUDGET_CHARS, VARIANT_HINT_MAX_CHARS } from "@/lib/constants";
+import { USER_PROMPT_BUDGET_CHARS, VARIANT_HINT_MAX_CHARS, CONTEXT_HINT_MAX_CHARS } from "@/lib/constants";
 
 export const dynamic = "force-dynamic";
 /** Budget for user prompt + app-appended blocks so the engine's clamping
@@ -58,7 +58,7 @@ export async function POST(req: NextRequest) {
     // Discovery carry-through: the angle/heat that justified this topic should
     // inform the script, not be dropped when the idea was applied.
     const contextHint = String(body.context_hint ?? "").trim();
-    if (contextHint) blocks.push(`Why-now framing: ${contextHint.slice(0, 300)}`);
+    if (contextHint) blocks.push(`Why-now framing: ${contextHint.slice(0, CONTEXT_HINT_MAX_CHARS)}`);
     // Variant angle last: it steers the opening strategy, never overrides the
     // story contract or user prompt (VARIANT_HINT_MAX_CHARS is a static guard).
     if (variant) blocks.push(variant.hint.slice(0, VARIANT_HINT_MAX_CHARS));

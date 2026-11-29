@@ -19,6 +19,7 @@ interface ActivityEntry {
 
 const KIND_LABEL: Record<string, string> = {
   discover: "Discover",
+  probe: "Footage probe",
   enhance: "Improve topic",
   script: "Script",
   terms: "Footage terms",

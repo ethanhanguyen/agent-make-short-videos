@@ -13,6 +13,7 @@ export interface ActivityEntry {
   ts: number;
   kind:
     | "discover"
+    | "probe"
     | "enhance"
     | "script"
     | "terms"

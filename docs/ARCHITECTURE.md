@@ -45,6 +45,21 @@ Vercel AI Gateway). The engine generates scripts/terms with it; the app's
 helper routes (`enhance`, `research`) reuse it for topic ideation and
 search-grounding. No second API key anywhere.
 
+**Discovery is a validation pipeline, not a vibe list.** `POST /api/mpt/research`
+runs four Serper signal lanes (news, web related-searches, autocomplete, PAA —
+each failure degrades and is reported in `degraded[]`, never swallowed), feeds
+them to the LLM which must return `{subject, keyword, angle, heat, sources[]}`
+per idea, then `lib/discovery.ts` scores ideas deterministically (demand =
+matched signal queries, freshness = cited-news age decay, specificity = keyword
+shape; weights in `constants.ts`) and drops hallucinated citations. Every idea
+is footage-probed against Pexels (the engine's own key) *before* the user
+commits — a 0-clip topic is visible at click time, not at the `materials`
+stage. The UI (`components/DiscoverPanel.tsx`) renders ranked bet cards with
+the full evidence on expand; the applied keyword becomes `video_subject` while
+the hook-title rides into the script as why-now context. `video_subject` and
+"title" are deliberately separate objects: one drives search/footage, the
+other drives narration.
+
 **Config ownership.** `engine/config.toml` is the single source of truth for
 engine settings; the Settings page parses it (smol-toml), locates each managed
 key wherever the engine version keeps it (v1.3.11 nests everything under

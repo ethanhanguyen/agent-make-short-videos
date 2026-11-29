@@ -4,6 +4,14 @@
 import { readWebUiSettings } from "./config";
 import { chat, parseJsonObjectArray } from "./llm";
 import { record } from "./costServer";
+import { logActivity } from "./activity";
+import {
+  DISCOVERY_MAX_IDEAS,
+  DISCOVERY_NEWS_RESULTS,
+  DISCOVERY_NEWS_WINDOW,
+  DISCOVERY_PAA_RESULTS,
+  DISCOVERY_WEB_RESULTS,
+} from "./constants";
 
 const SERPER_URL = "https://google.serper.dev";
 const SERPER_PRICE_PER_QUERY = 1 / 1000; // fallback; ledger uses pricing.json
@@ -97,38 +105,92 @@ export async function autocomplete(q: string): Promise<string[]> {
 
 export interface Discovery {
   subject: string;
+  keyword: string;
   angle: string;
   heat: string;
+  /** Exact news titles (verbatim from RECENT NEWS) grounding this idea. */
+  sources?: string[];
+}
+
+/** Which Serper signal pools a discovery run collected, for logging + UI. */
+export interface DiscoverySignals {
+  news: { title: string; snippet: string; date?: string }[];
+  paa: string[];
+  autocomplete: string[];
+  related: string[];
+}
+
+export interface DiscoveryRun {
+  ideas: Discovery[];
+  /** Signal pools that failed this run — surfaced in the UI, never silent. */
+  degraded: string[];
+  signals: DiscoverySignals;
 }
 
 /**
- * Turn Serper signals (recent news + autocomplete + related searches) into
- * concrete short-video subject ideas via the configured LLM.
+ * Turn Serper signals (news + web related-searches + autocomplete) into
+ * concrete short-video ideas via the configured LLM. Each idea must cite the
+ * news titles it is grounded in; citations that match nothing are dropped
+ * downstream (hallucination guard). Failing signal pools degrade the run and
+ * are reported — they never fail the whole discovery.
  */
-export async function discover(niche: string): Promise<Discovery[]> {
+export async function discover(niche: string): Promise<DiscoveryRun> {
   const { serper_api_key } = await readWebUiSettings();
   if (!serper_api_key) {
     throw Object.assign(new Error("Serper API key not configured"), {
       code: "serper_not_configured",
     });
   }
-  const [news, ac] = await Promise.all([
-    search(niche, { type: "news", num: 8, when: "7d" }).catch(() => ({
-      organic: [] as SerperResult[],
-      peopleAlsoAsk: [] as SerperPaa[],
-      relatedSearches: [] as string[],
-    })),
-    autocomplete(niche).catch(() => [] as string[]),
+
+  // Three parallel lanes; each failure degrades instead of throwing.
+  type Lane<T> = { ok: true; value: T } | { ok: false; error: Error };
+  const [news, web, ac] = await Promise.all([
+    search(niche, { type: "news", num: DISCOVERY_NEWS_RESULTS, when: DISCOVERY_NEWS_WINDOW })
+      .then((r): Lane<Awaited<ReturnType<typeof search>>> => ({ ok: true, value: r }))
+      .catch((err): Lane<never> => ({ ok: false, error: err as Error })),
+    search(niche, { num: DISCOVERY_WEB_RESULTS })
+      .then((r): Lane<Awaited<ReturnType<typeof search>>> => ({ ok: true, value: r }))
+      .catch((err): Lane<never> => ({ ok: false, error: err as Error })),
+    autocomplete(niche)
+      .then((ac): Lane<string[]> => ({ ok: true, value: ac }))
+      .catch((err): Lane<never> => ({ ok: false, error: err as Error })),
   ]);
+
+  const degraded: string[] = [];
+  const newsItems: DiscoverySignals["news"] = news.ok ? news.value.organic : [];
+  const paa: string[] = news.ok ? news.value.peopleAlsoAsk.map((p) => p.question) : [];
+  const autocompleteQueries = ac.ok ? ac.value : [];
+  // Related searches come from the web lane (the news endpoint does not
+  // return them) — the demand-side keyword signal most worth surfacing.
+  const related = web.ok ? web.value.relatedSearches : [];
+  if (!news.ok) degraded.push("news");
+  if (!web.ok) degraded.push("related_searches");
+  if (!ac.ok) degraded.push("autocomplete");
+  for (const lane of [
+    ["news", news],
+    ["related_searches", web],
+    ["autocomplete", ac],
+  ] as const) {
+    if (!lane[1].ok) {
+      await logActivity({
+        kind: "discover",
+        input: niche.slice(0, 120),
+        ok: false,
+        ms: 0,
+        error: `signal lane "${lane[0]}" failed: ${lane[1].error.message}`,
+      });
+    }
+  }
+
   const factBlock = [
     "RECENT NEWS:",
-    ...news.organic.slice(0, 8).map(
-      (r) => `- ${r.title}${r.date ? ` (${r.date})` : ""}: ${r.snippet}`,
-    ),
+    ...newsItems.map((r) => `- ${r.title}${r.date ? ` (${r.date})` : ""}: ${r.snippet}`),
     "PEOPLE ALSO ASK:",
-    ...news.peopleAlsoAsk.slice(0, 6).map((p) => `- ${p.question}`),
+    ...paa.slice(0, DISCOVERY_PAA_RESULTS).map((p) => `- ${p}`),
     "AUTOCOMPLETE QUERIES:",
-    ...ac.map((s) => `- ${s}`),
+    ...autocompleteQueries.map((s) => `- ${s}`),
+    "RELATED SEARCHES:",
+    ...related.map((s) => `- ${s}`),
   ].join("\n");
 
   const out = await chat(
@@ -136,17 +198,35 @@ export async function discover(niche: string): Promise<Discovery[]> {
       {
         role: "system",
         content:
-          "You turn live search signals into short-video topics. Reply ONLY with a JSON array of objects: [{\"subject\": \"...\", \"angle\": \"...\", \"heat\": \"why now\"}]. 6 items. Subjects must be specific, hook-ready, under 80 characters.",
+          'You turn live search signals into short-video topics. Reply ONLY with a JSON array of objects: [{"subject": "...", "keyword": "...", "angle": "...", "heat": "why now", "sources": ["exact news title from RECENT NEWS"]}]. '
+          + `${DISCOVERY_MAX_IDEAS} items. "subject" is a specific hook-ready title under 80 characters. "keyword" is a 2-5 word searchable phrase someone would actually type (this drives stock-footage search — concrete, not clickbait). "sources" lists 1-3 news titles copied verbatim from the RECENT NEWS block that support the idea; use an empty array when the idea rests on autocomplete/related signals instead. Ideas must be grounded in the signals, never invented.`,
       },
       {
         role: "user",
-        content: `Niche: "${niche}"\n\n${factBlock}\n\nGenerate 6 short-video topic ideas grounded in these signals.`,
+        content: `Niche: "${niche}"\n\n${factBlock}\n\nGenerate ${DISCOVERY_MAX_IDEAS} short-video topic ideas grounded in these signals.`,
       },
     ],
     { temperature: 0.9, maxTokens: 1200 },
   );
   const parsed = parseJsonObjectArray<Discovery>(out);
-  return Array.isArray(parsed) ? parsed : [];
+  if (!Array.isArray(parsed) || parsed.length === 0) {
+    throw new Error("discovery LLM returned no parseable ideas");
+  }
+  // Drop malformed entries (missing keyword = unusable downstream) and trim
+  // every field so logged meta and UI lengths are honest.
+  const ideas = parsed
+    .filter((i) => typeof i.keyword === "string" && i.keyword.trim() && typeof i.subject === "string" && i.subject.trim())
+    .map((i) => ({
+      subject: i.subject.trim(),
+      keyword: i.keyword.trim(),
+      angle: String(i.angle ?? "").trim(),
+      heat: String(i.heat ?? "").trim(),
+      ...(Array.isArray(i.sources) ? { sources: i.sources.map(String) } : {}),
+    }));
+  if (ideas.length === 0) {
+    throw new Error("discovery LLM ideas missing subject/keyword");
+  }
+  return { ideas, degraded, signals: { news: newsItems, paa, autocomplete: autocompleteQueries, related } };
 }
 
 /**
