@@ -195,9 +195,11 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
   // Why-now context from the applied discovery idea, carried into the script.
   // The field holds the chosen subject; the applied idea's keyword anchors
   // footage terms and its evidence shows in the context card. Detached only
-  // by an explicit × , an enhance-variant pick, or a rewrite that no longer
-  // contains the subject.
+  // by an explicit × , or a rewrite that no longer contains the anchor — the
+  // text the idea last wrote into the field (its subject, or an enhance
+  // variant picked from its evidence).
   const [appliedIdea, setAppliedIdea] = useState<ScoredIdea | null>(null);
+  const topicAnchorRef = useRef<string | null>(null);
   // Topic + applied idea survive a reload as one consistent pair. The save
   // effect waits for hydration so it never overwrites the stored pair with
   // the initial empty state.
@@ -209,6 +211,12 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
         const saved = JSON.parse(raw) as { topic?: string; appliedIdea?: ScoredIdea | null };
         if (typeof saved.topic === "string") setTopic(saved.topic);
         if (saved.appliedIdea) setAppliedIdea(saved.appliedIdea);
+        // The restored field text becomes the anchor so the card survives
+        // edits that keep it.
+        topicAnchorRef.current =
+          typeof saved.topic === "string"
+            ? saved.topic
+            : (saved.appliedIdea?.idea.subject ?? null);
       }
     } catch {
       localStorage.removeItem(TOPIC_STATE_KEY); // corrupted → honest empty
@@ -387,6 +395,7 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
     setEnhance(null);
     setEnhanceError(null);
     try {
+      const contextHint = buildContextHint(appliedIdea);
       const r = await fetch("/api/mpt/enhance", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -394,8 +403,11 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
           topic,
           language,
           // With a discovery idea applied, footage terms anchor on its
-          // searchable keyword instead of the (longer) subject title.
+          // searchable keyword instead of the (longer) subject title, and
+          // the variants stay grounded in its evidence instead of drifting
+          // into generic rewrites.
           ...(appliedIdea ? { keyword: appliedIdea.idea.keyword } : {}),
+          ...(contextHint ? { context_hint: contextHint } : {}),
         }),
       });
       const json = await r.json();
@@ -829,6 +841,7 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
               // grounding (the user can untoggle) and advances to the next
               // step.
               setTopic(scored.idea.subject);
+              topicAnchorRef.current = scored.idea.subject;
               setAppliedIdea(scored);
               setGroundContext(true);
               setOpenStep("topic");
@@ -846,8 +859,9 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
         >
           {/* Applied discovery context: the evidence card. The field holds
               the topic; this card shows the grounding that rides along with
-              it into the script. Detached via ×, an enhance-variant pick, or
-              a rewrite that drops the keyword anchor. */}
+              it into the script, plus the hook (the applied subject) with a
+              one-click insert. Detached via × or a rewrite that drops the
+              anchor. */}
           {appliedIdea && (
             <div
               data-testid="applied-idea"
@@ -867,12 +881,35 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
                 <button
                   type="button"
                   aria-label="Detach discovery context"
-                  onClick={() => setAppliedIdea(null)}
+                  onClick={() => {
+                    setAppliedIdea(null);
+                    topicAnchorRef.current = null;
+                  }}
                   className="shrink-0 text-muted transition-opacity hover:opacity-70"
                 >
                   ×
                 </button>
               </div>
+              {/* Hook prep: the subject IS the hook. Inserting it verbatim
+                  opens the script; idempotent so it can never appear twice.
+                  A punchier enhance hook (evidence-grounded) remains the
+                  explicit alternative in the enhance results. */}
+              {(() => {
+                const hook = appliedIdea.idea.subject;
+                const inScript = script.trim().startsWith(hook);
+                return (
+                  <button
+                    type="button"
+                    disabled={inScript}
+                    onClick={() =>
+                      setScript((prev) => (prev.trim() ? `${hook}\n\n${prev}` : hook))
+                    }
+                    className="mt-1.5 text-[11px] text-accent underline underline-offset-2 disabled:text-muted disabled:no-underline"
+                  >
+                    {inScript ? "hook already in script" : "↓ insert as opening line"}
+                  </button>
+                );
+              })()}
             </div>
           )}
           <Label hint={`${topic.length}/500`}>Topic or keyword *</Label>
@@ -884,13 +921,11 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
             onChange={(e) => {
               const next = e.target.value;
               setTopic(next);
-              // Keep the applied idea while the field still holds the chosen
-              // subject — small refinements preserve the evidence context; a
+              // Keep the applied idea while the field still contains the
+              // anchor — small refinements preserve the evidence context; a
               // rewrite that no longer contains it drops it.
-              if (
-                appliedIdea &&
-                !next.toLowerCase().includes(appliedIdea.idea.subject.toLowerCase())
-              ) {
+              const anchor = topicAnchorRef.current;
+              if (appliedIdea && (!anchor || !next.toLowerCase().includes(anchor.toLowerCase()))) {
                 setAppliedIdea(null);
               }
             }}
@@ -930,11 +965,12 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
                 <button
                   key={i}
                   onClick={() => {
-                    // Picking an enhanced variant is an explicit topic
-                    // change: detach the discovery card — enhance supplies
-                    // its own hook and footage terms instead.
+                    // Enhanced variants are derived from the applied idea's
+                    // evidence, so the card stays. The variant becomes the
+                    // new anchor: refine it and the evidence holds; rewrite
+                    // and it detaches.
                     setTopic(s);
-                    setAppliedIdea(null);
+                    topicAnchorRef.current = s;
                   }}
                   className="block w-full rounded-lg border border-border bg-surface2 px-3 py-1.5 text-left text-[12px] transition-colors hover:border-accent/50"
                 >

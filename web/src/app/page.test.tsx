@@ -122,6 +122,39 @@ describe("CreatePage topic context", () => {
     expect(textarea.value).toBe(idea().idea.subject);
   });
 
+  it("hook insert prepends the subject to the script exactly once (idempotent)", async () => {
+    seedDiscoverResults(idea());
+    await applyFirstIdea();
+
+    const openCopilot = () =>
+      fireEvent.click(screen.getByRole("button", { name: /Script co-pilot/ }));
+    const openTopic = () =>
+      fireEvent.click(screen.getByRole("button", { name: /Topic or keyword/ }));
+    const scriptBox = () =>
+      screen.getByPlaceholderText(/Empty = engine writes the script/) as HTMLTextAreaElement;
+
+    // First insert: the hook (the applied subject) opens the script.
+    fireEvent.click(screen.getByRole("button", { name: /insert as opening line/ }));
+
+    openCopilot();
+    expect(scriptBox().value).toBe(idea().idea.subject);
+
+    // A different opening re-enables the insert — prepend happens on top.
+    fireEvent.change(scriptBox(), { target: { value: "Some narration body." } });
+    openTopic();
+    fireEvent.click(screen.getByRole("button", { name: /insert as opening line/ }));
+    openCopilot();
+    expect(scriptBox().value).toBe(`${idea().idea.subject}\n\nSome narration body.`);
+
+    // While the hook still opens the script, the insert is guarded off.
+    openTopic();
+    expect(screen.queryByRole("button", { name: /insert as opening line/ })).toBeNull();
+    expect(screen.getByText("hook already in script")).toBeInTheDocument();
+
+    // Non-destructive: inserting the hook never detaches the card.
+    expect(screen.getByTestId("applied-idea")).toBeInTheDocument();
+  });
+
   it("restores the topic and context card after a reload", async () => {
     localStorage.setItem(
       "create:topic-v1",
@@ -135,9 +168,12 @@ describe("CreatePage topic context", () => {
     const textarea = screen.getByPlaceholderText(TOPIC_PLACEHOLDER) as HTMLTextAreaElement;
     expect(textarea.value).toBe(idea().idea.subject);
     expect(screen.getByTestId("applied-idea")).toBeInTheDocument();
+    // The restored text is the anchor: an edit that keeps it holds the card.
+    fireEvent.change(textarea, { target: { value: `${idea().idea.subject}!` } });
+    expect(screen.getByTestId("applied-idea")).toBeInTheDocument();
   });
 
-  it("Improve topic anchors footage terms on the applied keyword and variant picks detach the card", async () => {
+  it("Improve topic stays grounded in the applied idea; variant picks keep the card", async () => {
     seedDiscoverResults(idea());
     const textarea = await applyFirstIdea();
 
@@ -148,14 +184,28 @@ describe("CreatePage topic context", () => {
       ([url]) => String(url).includes("/api/mpt/enhance"),
     );
     expect(enhanceCall).toBeTruthy();
-    const body = JSON.parse(String(enhanceCall?.[1]?.body)) as { topic: string; keyword?: string };
+    const body = JSON.parse(String(enhanceCall?.[1]?.body)) as {
+      topic: string;
+      keyword?: string;
+      context_hint?: string;
+    };
     expect(body.topic).toBe(idea().idea.subject);
     expect(body.keyword).toBe(idea().idea.keyword);
+    // The variants are grounded in the applied idea's evidence.
+    expect(body.context_hint).toContain("hook: How people use AI agents");
+    expect(body.context_hint).toContain("evidence: Agent adoption report");
 
-    // Picking an enhanced variant is an explicit topic change: field updates,
-    // discovery card detaches (enhance supplies its own hook/terms).
+    // Picking an enhanced variant keeps the discovery card (variants derive
+    // from its evidence) and the variant becomes the new anchor: edits that
+    // keep it hold the card, a rewrite detaches.
     fireEvent.click(screen.getByRole("button", { name: "Enhanced variant one" }));
     expect(textarea.value).toBe("Enhanced variant one");
+    expect(screen.getByTestId("applied-idea")).toBeInTheDocument();
+
+    fireEvent.change(textarea, { target: { value: "Enhanced variant one: the sequel" } });
+    expect(screen.getByTestId("applied-idea")).toBeInTheDocument();
+
+    fireEvent.change(textarea, { target: { value: "Something completely different" } });
     expect(screen.queryByTestId("applied-idea")).toBeNull();
   });
 });
