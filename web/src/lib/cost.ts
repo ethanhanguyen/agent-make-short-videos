@@ -34,15 +34,12 @@ export const DEFAULT_PRICING: Pricing = {
   serper_per_1k_queries: 1.0,
 };
 
-import { WORDS_PER_SECOND } from "./constants";
-
 export interface EstimateInput {
   video_source?: string;
   video_clip_duration?: number;
   paragraph_number?: number;
   video_count?: number;
   script_chars?: number; // 0/undefined = engine will write the script
-  script_words?: number;
   /** Preferred: measured narration seconds (language/pause/pace aware). */
   narration_seconds?: number;
   voice_provider?: string; // best-effort; "edge" default
@@ -58,6 +55,9 @@ export interface CostBreakdown {
 
 const CHARS_PER_WORD = 5.5;
 const CHARS_PER_TOKEN = 4;
+/** Rough spoken seconds per script paragraph when no narration estimate is
+ *  available (engine-written scripts; ≈55 words at 2.6 words/s). */
+const SECONDS_PER_PARAGRAPH_FALLBACK = 22;
 
 function llmPrice(pricing: Pricing, model: string) {
   return (
@@ -90,9 +90,7 @@ export function estimateTaskCost(
   // --- Materials ---
   const seconds =
     input.narration_seconds ??
-    (customScript && input.script_words
-      ? input.script_words / WORDS_PER_SECOND
-      : 22 * (input.paragraph_number ?? 1));
+    SECONDS_PER_PARAGRAPH_FALLBACK * (input.paragraph_number ?? 1);
   const clips = Math.max(1, Math.ceil(seconds / (input.video_clip_duration ?? 4)));
   const perSecond = pricing.video_sources_per_second[input.video_source ?? "pexels"] ?? 0;
   const materials = perSecond * (input.video_clip_duration ?? 4) * clips * (input.video_count ?? 1);

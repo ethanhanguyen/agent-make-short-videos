@@ -173,6 +173,9 @@ export const mpt = {
     video_language?: string;
     paragraph_number?: number;
     video_script_prompt?: string;
+    /** Full system-prompt replacement (engine: schema.py:262, llm.py:908).
+     *  Omit → engine's generic explainer default. */
+    custom_system_prompt?: string;
   }) {
     return engineFetch<{ data: { video_script?: string; response?: string } }>(
       "/api/v1/scripts",

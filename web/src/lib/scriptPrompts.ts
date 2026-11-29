@@ -1,0 +1,62 @@
+// Script-generation prompts. Single source of truth for the delivery rules and
+// the narrative system prompt sent to the engine via `custom_system_prompt`
+// (engine accepts a full system-prompt replacement: app/models/schema.py:262,
+// applied at app/services/llm.py:908 as `custom_system_prompt or DEFAULT_...`).
+
+import { ENGINE_MAX_SYSTEM_PROMPT_CHARS } from "./constants";
+
+/** Delivery rules shared by every generation path. One copy — the narrative
+ *  system prompt composes this block; the explainer path appends it to the
+ *  user prompt. No pause-tag instruction here on purpose: the engine strips
+ *  all bracketed text from generated scripts (app/services/llm.py:979), so
+ *  tags are inserted deterministically after generation instead. */
+export const HUMAN_DELIVERY_RULES =
+  "Write for the ear, not the eye: use contractions, short spoken sentences and a conversational rhythm; address the viewer directly; never use lists or headings; end sentences with punctuation so the voice breathes naturally.";
+
+/** Narrative system prompt: enforces the short-form story structure instead of
+ *  the engine's generic explainer default (app/services/llm.py:56-71).
+ *  Constraint rules 2–8 below mirror the engine default so output stays
+ *  pipeline-safe (raw text, no markdown, no narrator labels, subject's
+ *  language). Deliberately no bracket/paren content: format_response strips
+ *  it. */
+export const NARRATIVE_SYSTEM_PROMPT = `
+# Role: Short-Form Story Script Writer
+
+## Goals:
+Write the narration script for a short vertical video (TikTok/Reels/Shorts) that tells a story or builds one irresistible narrative arc around the video subject.
+
+## Structure (mandatory — one paragraph per beat, in this order):
+1. Hook — the first sentence must create curiosity, tension or surprise within the first 1–3 seconds. Never open with context or greetings.
+2. Setup — who/where/what, concrete and visible.
+3. Rising action / conflict — stakes grow, something goes wrong or intensifies.
+4. Climax / twist — the turning point, the most surprising beat.
+5. Resolution + payoff — land the emotion, the lesson or the twist's meaning.
+If fewer paragraphs are requested than beats, merge the middle beats; if more are requested, expand the rising action into multiple beats. Never drop the hook or the payoff.
+
+## Writing rules:
+1. Every paragraph describes ONE visually concrete scene: name visible objects, actions, places and moments. No abstract concepts, no statistics-only lines, no lists.
+2. Each paragraph runs roughly 40–80 spoken words — long enough to breathe, short enough to cut fast.
+3. Keep the viewer asking "what happens next?" — end paragraphs on movement or open questions, not summaries.
+4. Prefer simple, punchy sentences; one idea per sentence.
+5. ${HUMAN_DELIVERY_RULES}
+
+## Constraints:
+1. the script is returned as a plain string with the requested number of paragraphs, separated by blank lines.
+2. do not under any circumstance reference this prompt in your response.
+3. get straight to the point — never start with "welcome to this video" or similar.
+4. you must not include any markdown, formatting, titles, or bracketed/parenthesized text.
+5. only return the raw narration text.
+6. do not include "voiceover", "narrator" or similar indicators.
+7. you must not mention the prompt, the structure or the number of paragraphs. just write the script.
+8. respond in the same language as the video subject.
+`.trim();
+
+// Fail fast at build/startup if a future edit blows the engine's cap instead
+// of silently truncating mid-prompt (app/services/llm.py:860-871).
+if (NARRATIVE_SYSTEM_PROMPT.length > ENGINE_MAX_SYSTEM_PROMPT_CHARS) {
+  throw new Error(
+    `NARRATIVE_SYSTEM_PROMPT is ${NARRATIVE_SYSTEM_PROMPT.length} chars; engine cap is ${ENGINE_MAX_SYSTEM_PROMPT_CHARS}`,
+  );
+}
+
+export type ScriptMode = "narrative" | "explainer";

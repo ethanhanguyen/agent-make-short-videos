@@ -31,3 +31,35 @@ export const WARNING_LABELS: Record<string, string> = {
   elevenlabs_bgm_failed: "AI music (ElevenLabs) failed — video rendered without music",
   batch_materials_reused: "Some footage clips repeat across the generated variants (source pool exhausted)",
 };
+
+/** Breath pause the app inserts between script paragraphs.
+ *  The engine strips ALL bracketed text from LLM-generated scripts
+ *  (app/services/llm.py:979), so pause tags cannot survive generation — the
+ *  app inserts them deterministically after the script comes back. Value must
+ *  sit inside the engine's accepted bounds (PAUSE_MIN/MAX_SECONDS above). */
+export const PARAGRAPH_PAUSE_SECONDS = 0.6;
+
+/** Narrative length window for Shorts/Reels/TikTok (spoken seconds). */
+export const TARGET_DURATION_MIN_S = 40;
+export const TARGET_DURATION_MAX_S = 90;
+
+/** A hook longer than this reads as setup, not a hook. Advisory gate. */
+export const HOOK_MAX_CHARS = 140;
+
+/** Beat structure the narrative prompt asks for (Hook → Setup → Rising →
+ *  Climax → Payoff). Engine accepts up to 10 paragraphs
+ *  (app/services/llm.py:24 MAX_SCRIPT_PARAGRAPH_NUMBER = 10); the UI offers
+ *  the story-useful subrange. */
+export const MIN_PARAGRAPH_OPTION = 1;
+export const MAX_PARAGRAPH_OPTION = 6;
+
+/** Engine prompt caps the wrapper must stay under.
+ *  app/services/llm.py:25 MAX_SCRIPT_PROMPT_LENGTH / MAX_SCRIPT_SYSTEM_PROMPT_LENGTH. */
+export const ENGINE_MAX_SCRIPT_PROMPT_CHARS = 2000;
+export const ENGINE_MAX_SYSTEM_PROMPT_CHARS = 8000;
+/** Budget for user prompt + app-appended blocks inside the 2000-char cap. */
+export const USER_PROMPT_BUDGET_CHARS = 1600;
+
+/** Spoken words per narrative paragraph (≈15–30s at WORDS_PER_SECOND). */
+export const PARAGRAPH_MIN_WORDS = 40;
+export const PARAGRAPH_MAX_WORDS = 80;

@@ -1,0 +1,119 @@
+// Post-generation script handling: deterministic pause insertion and the
+// structural quality gate. Both are advisory layers — they never block a
+// render, but they never stay silent either.
+
+import {
+  HOOK_MAX_CHARS,
+  PARAGRAPH_MIN_WORDS,
+  PARAGRAPH_MAX_WORDS,
+  PARAGRAPH_PAUSE_SECONDS,
+  TARGET_DURATION_MAX_S,
+  TARGET_DURATION_MIN_S,
+} from "./constants";
+import { estimateNarrationSeconds } from "./narration";
+
+/**
+ * Paragraph beats = non-empty segments that are not standalone pause tags.
+ * Inserted tags live in their own \n\n-separated segment between beats, so
+ * every consumer (beat counting, the quality gate, beat-aligned terms) must
+ * count beats, not raw segments.
+ */
+const STANDALONE_PAUSE_RE = /^[\[(（［【]\s*pause\s*[:：]?\s*\d+(?:\.\d+)?\s*s?[\])）］】]$/i;
+
+export function splitBeats(script: string): string[] {
+  return script
+    .split(/\n{2,}/)
+    .map((p) => p.trim())
+    .filter(Boolean)
+    .filter((p) => !STANDALONE_PAUSE_RE.test(p));
+}
+
+/**
+ * Insert a breath pause between paragraphs. Idempotent and canonical: any
+ * existing standalone pause segments are dropped and tags are re-placed at
+ * every beat junction, so re-running yields the same script. Inline tags
+ * inside paragraphs are preserved. The engine strips bracketed text during
+ * script GENERATION (app/services/llm.py:979), so this must run after the
+ * script returns — user-edited scripts pass straight through to TTS, which
+ * honors the tags (app/services/voice.py:1016-1030).
+ */
+export function insertParagraphPauses(script: string): string {
+  const beats = splitBeats(script);
+  if (beats.length < 2) return beats.join("\n\n") || script.trim();
+  // Beats that already end in an inline pause tag (hand-edited scripts) keep
+  // theirs; no second tag is stacked at that junction.
+  const endsWithPause = (b: string) =>
+    /[\[(（［【]\s*pause\s*[:：]?\s*\d+(?:\.\d+)?\s*s?[\])）］】]\s*$/i.test(b);
+  const out: string[] = [beats[0]];
+  for (let i = 1; i < beats.length; i++) {
+    if (!endsWithPause(beats[i - 1])) out.push(`[pause: ${PARAGRAPH_PAUSE_SECONDS}s]`);
+    out.push(beats[i]);
+  }
+  return out.join("\n\n");
+}
+
+export function countParagraphs(script: string): number {
+  return splitBeats(script).length;
+}
+
+/** First sentence of the opening paragraph — the hook the viewer hears in
+ *  the first seconds. Sentence terminators include CJK/full-width marks. */
+function firstSentence(text: string): string {
+  const m = text.match(/^[^.!?。！？…]*[.!?。！？…]/);
+  return (m ? m[0] : text).trim();
+}
+
+export interface ScriptCheckInput {
+  script: string;
+  requestedParagraphs?: number;
+  voiceRate?: number;
+}
+
+/**
+ * Structural quality gate for narrative scripts. Returns human-readable,
+ * actionable issues; empty array means the script passed every check.
+ * Checks are warnings, never blockers — a user who wants a 2-minute script
+ * gets one, with the trade-off named.
+ */
+export function checkNarrativeScript(input: ScriptCheckInput): string[] {
+  const { script, requestedParagraphs, voiceRate } = input;
+  const issues: string[] = [];
+  const beats = splitBeats(script);
+  if (beats.length === 0) return ["Script is empty."];
+
+  if (requestedParagraphs && beats.length !== requestedParagraphs) {
+    issues.push(
+      `${beats.length} paragraph${beats.length === 1 ? "" : "s"} but ${requestedParagraphs} beat${requestedParagraphs === 1 ? "" : "s"} requested — each paragraph becomes one visual beat.`,
+    );
+  }
+
+  const hook = firstSentence(beats[0]);
+  if (hook.length > HOOK_MAX_CHARS) {
+    issues.push(
+      `Hook is weak: the opening sentence runs ${hook.length} chars — tighten it to land in the first 1–3 seconds (≤${HOOK_MAX_CHARS}).`,
+    );
+  }
+
+  const words = beats.map((b) => b.split(/\s+/).filter(Boolean).length);
+  const short = words.filter((w) => w > 0 && w < PARAGRAPH_MIN_WORDS).length;
+  if (short > 0) {
+    issues.push(
+      `${short} paragraph${short === 1 ? "" : "s"} under ${PARAGRAPH_MIN_WORDS} words — very short beats read as fragments; consider merging.`,
+    );
+  }
+  const long = words.filter((w) => w > PARAGRAPH_MAX_WORDS).length;
+  if (long > 0) {
+    issues.push(
+      `${long} paragraph${long === 1 ? "" : "s"} over ${PARAGRAPH_MAX_WORDS} words — long beats outlast one stock clip's attention span; consider splitting.`,
+    );
+  }
+
+  const est = estimateNarrationSeconds(beats.join("\n\n"), { voiceRate });
+  if (est < TARGET_DURATION_MIN_S) {
+    issues.push(`≈${est}s narration — under ${TARGET_DURATION_MIN_S}s, feels like an ad bumper for Shorts/Reels.`);
+  } else if (est > TARGET_DURATION_MAX_S) {
+    issues.push(`≈${est}s narration — over ${TARGET_DURATION_MAX_S}s, long for a Short; tighten beats or drop a paragraph.`);
+  }
+
+  return issues;
+}

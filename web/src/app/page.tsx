@@ -20,7 +20,15 @@ import {
   estimateNarrationSeconds,
   resolveVoiceProvider,
 } from "@/lib/narration";
-import { DEFAULT_MATCH_MATERIALS_TO_SCRIPT } from "@/lib/constants";
+import {
+  DEFAULT_MATCH_MATERIALS_TO_SCRIPT,
+  MAX_PARAGRAPH_OPTION,
+  TARGET_DURATION_MAX_S,
+  TARGET_DURATION_MIN_S,
+  USER_PROMPT_BUDGET_CHARS,
+} from "@/lib/constants";
+import type { ScriptMode } from "@/lib/scriptPrompts";
+import { checkNarrativeScript } from "@/lib/scriptCheck";
 import type { GenerateTaskRequest, VideoAspect } from "@/lib/mpt";
 import { Alert, describeHelperError } from "@/components/ui";
 
@@ -51,8 +59,7 @@ const SOURCES = [
 const estimateSeconds = (script: string, voiceRate: number) =>
   estimateNarrationSeconds(script, { voiceRate });
 
-export default function CreatePage() {
-  const [health, setHealth] = useState<Health | null>(null);
+export default function CreatePage() {  const [health, setHealth] = useState<Health | null>(null);
   const [pricing, setPricing] = useState<Pricing | null>(null);
 
   // form state
@@ -72,6 +79,8 @@ export default function CreatePage() {
   const [terms, setTerms] = useState<string[]>([]);
   const [termsStatus, setTermsStatus] = useState<"none" | "loading" | "ready">("none");
   const [termsError, setTermsError] = useState<string | null>(null);
+  // Beat-aligned terms: exactly one visual term per script paragraph, in order.
+  const [beatTerms, setBeatTerms] = useState(true);
 
   // enhancer / discovery
   const [enhance, setEnhance] = useState<{
@@ -89,8 +98,11 @@ export default function CreatePage() {
   const [serperOk, setSerperOk] = useState<boolean | null>(null);
 
   // advanced
-  const [paragraphNumber, setParagraphNumber] = useState(1);
+  const [paragraphNumber, setParagraphNumber] = useState(3);
   const [scriptPrompt, setScriptPrompt] = useState("");
+  // Script mode: narrative enforces the story-beat structure via the engine's
+  // system-prompt replacement; explainer keeps the legacy generic prompt.
+  const [scriptMode, setScriptMode] = useState<ScriptMode>("narrative");
   const [source, setSource] = useState("pexels");
   const [clipDuration, setClipDuration] = useState(4);
   const [concatMode, setConcatMode] = useState<"random" | "sequential">("sequential");
@@ -237,6 +249,8 @@ export default function CreatePage() {
           paragraph_number: paragraphNumber,
           video_script_prompt: scriptPrompt,
           ground_context: groundContext,
+          mode: scriptMode,
+          voice_rate: voiceRate,
           ...(appliedIdea
             ? {
                 context_hint: `angle: ${appliedIdea.angle} · why now: ${appliedIdea.heat}`,
@@ -270,6 +284,7 @@ export default function CreatePage() {
           video_subject: topic,
           video_script: script,
           match_materials_to_script: matchScript,
+          per_paragraph: beatTerms,
         }),
       });
       const json = await r.json();
@@ -340,6 +355,16 @@ export default function CreatePage() {
 
   const blocking = health?.config.filter((c) => !c.ok) ?? [];
   const est = script ? estimateSeconds(script, voiceRate) : 0;
+
+  // Live structural gate for narrative scripts — recomputed on every edit
+  // (pure, local), so warnings never go stale after the user changes the text.
+  const scriptIssues = useMemo(
+    () =>
+      scriptMode === "narrative" && script.trim()
+        ? checkNarrativeScript({ script, requestedParagraphs: paragraphNumber, voiceRate })
+        : [],
+    [script, scriptMode, paragraphNumber, voiceRate],
+  );
 
   // Live pre-flight cost estimate (only meaningful when pricing is loaded)
   const costEst = useMemo(() => {
@@ -563,13 +588,31 @@ export default function CreatePage() {
 
         {/* Co-pilot */}
         <div className="rounded-xl border border-border bg-surface p-4">
-          <div className="mb-2 flex items-center justify-between">
+          <div className="mb-2 flex items-center justify-between gap-2">
             <span className="text-[13px] font-medium">Script co-pilot</span>
-            {script && (
-              <span className={`text-[11px] ${est > 90 ? "text-warn" : "text-ok"}`}>
-                ≈ {est}s narration{est > 90 ? " — long for a short" : ""}
-              </span>
-            )}
+            <div className="flex items-center gap-2">
+              {script && (
+                <span
+                  className={`text-[11px] ${est < TARGET_DURATION_MIN_S || est > TARGET_DURATION_MAX_S ? "text-warn" : "text-ok"}`}
+                >
+                  ≈ {est}s narration
+                  {est > TARGET_DURATION_MAX_S
+                    ? " — long for a short"
+                    : est < TARGET_DURATION_MIN_S
+                      ? " — short"
+                      : ""}
+                </span>
+              )}
+              <Select
+                className="w-[9.5rem]"
+                value={scriptMode}
+                onChange={(v) => setScriptMode(v as ScriptMode)}
+                options={[
+                  { value: "narrative", label: "Narrative story" },
+                  { value: "explainer", label: "Explainer" },
+                ]}
+              />
+            </div>
           </div>
           <TextArea
             rows={script ? 6 : 3}
@@ -577,6 +620,16 @@ export default function CreatePage() {
             value={script}
             onChange={(e) => setScript(e.target.value)}
           />
+          {scriptIssues.length > 0 && (
+            <Alert tone="warn" className="mt-2">
+              <div className="mb-1 font-medium">Script check:</div>
+              <ul className="list-disc pl-4">
+                {scriptIssues.map((issue, i) => (
+                  <li key={i}>{issue}</li>
+                ))}
+              </ul>
+            </Alert>
+          )}
           <div className="mt-2 flex flex-wrap gap-2">
             <Button
               variant="default"
@@ -611,6 +664,13 @@ export default function CreatePage() {
               {describeHelperError(termsError).message}
             </Alert>
           )}
+          <div className="mt-1">
+            <Toggle
+              checked={beatTerms}
+              onChange={setBeatTerms}
+              label="Beat-aligned terms — one visual term per paragraph"
+            />
+          </div>
           {terms.length > 0 && (
             <div className="mt-3 flex flex-wrap gap-1.5">
               {terms.map((t, i) => (
@@ -634,18 +694,31 @@ export default function CreatePage() {
         {/* Advanced */}
         <Collapsible title="Advanced options">
           <div>
-            <Label>Script paragraphs</Label>
+            <Label
+              hint={
+                scriptMode === "narrative"
+                  ? "one paragraph = one story beat"
+                  : undefined
+              }
+            >
+              Script paragraphs
+            </Label>
             <Select
               value={String(paragraphNumber)}
               onChange={(v) => setParagraphNumber(Number(v))}
-              options={[1, 2, 3].map((n) => ({
+              options={Array.from(
+                { length: MAX_PARAGRAPH_OPTION },
+                (_, i) => i + 1,
+              ).map((n) => ({
                 value: String(n),
-                label: `${n} (${n === 1 ? "~20s" : n === 2 ? "~40s" : "~60s"})`,
+                label: scriptMode === "narrative" ? `${n} beat${n > 1 ? "s" : ""}` : String(n),
               }))}
             />
           </div>
           <div>
-            <Label hint="steers tone & style">Script prompt override</Label>
+            <Label hint={`${scriptPrompt.length}/${USER_PROMPT_BUDGET_CHARS} chars`}>
+              Script prompt override
+            </Label>
             <TextInput
               placeholder="e.g. punchy hooks, short sentences, no filler"
               value={scriptPrompt}

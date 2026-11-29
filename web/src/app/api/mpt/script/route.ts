@@ -2,19 +2,21 @@ import { NextRequest, NextResponse } from "next/server";
 import { mpt } from "@/lib/mpt";
 import { researchContext } from "@/lib/serper";
 import { logActivity } from "@/lib/activity";
+import {
+  HUMAN_DELIVERY_RULES,
+  NARRATIVE_SYSTEM_PROMPT,
+  type ScriptMode,
+} from "@/lib/scriptPrompts";
+import {
+  checkNarrativeScript,
+  insertParagraphPauses,
+} from "@/lib/scriptCheck";
+import { USER_PROMPT_BUDGET_CHARS } from "@/lib/constants";
 
 export const dynamic = "force-dynamic";
-
-/** Default delivery direction appended when the user provides no script prompt.
- *  Writing for the ear (contractions, spoken rhythm, breath pauses) is the
- *  single biggest lever for natural-sounding voiceover. */
-const HUMAN_DELIVERY_PROMPT =
-  "Write for the ear, not the eye: use contractions, short spoken sentences and a conversational rhythm; address the viewer directly; never use lists or headings; end sentences with punctuation so the voice breathes naturally. Insert a [pause: 0.6s] tag between paragraphs and before a key reveal.";
-
-/** Engine prompt cap: app/services/llm.py:25 MAX_SCRIPT_PROMPT_LENGTH = 2000.
- *  Keep every block we append small enough that user text never gets truncated
- *  by the engine's clamping. */
-const MAX_APPENDED_PROMPT_CHARS = 1600;
+/** Budget for user prompt + app-appended blocks so the engine's clamping
+ *  (2000 chars) can never silently truncate user text. */
+const MAX_APPENDED_PROMPT_CHARS = USER_PROMPT_BUDGET_CHARS;
 
 export async function POST(req: NextRequest) {
   const started = Date.now();
@@ -25,8 +27,16 @@ export async function POST(req: NextRequest) {
     if (!body?.video_subject) {
       return NextResponse.json({ error: "video_subject is required" }, { status: 400 });
     }
+    const mode: ScriptMode = body.mode === "explainer" ? "explainer" : "narrative";
+    const requestedParagraphs = Math.min(Math.max(Number(body.paragraph_number) || 1, 1), 10);
     const userPrompt = String(body.video_script_prompt ?? "").trim();
-    const blocks: string[] = [userPrompt, HUMAN_DELIVERY_PROMPT].filter(Boolean);
+    // Delivery rules are composed exactly once: inside the narrative system
+    // prompt (rule 5) for narrative mode, appended at the user level for the
+    // explainer path. Never both.
+    const blocks: string[] = [
+      userPrompt,
+      ...(mode === "explainer" ? [HUMAN_DELIVERY_RULES] : []),
+    ].filter(Boolean);
 
     // Optional live-web grounding (Serper). Graceful: no key / transient
     // failure → LLM-only script, logged but never fatal.
@@ -45,21 +55,48 @@ export async function POST(req: NextRequest) {
     const contextHint = String(body.context_hint ?? "").trim();
     if (contextHint) blocks.push(`Why-now framing: ${contextHint.slice(0, 300)}`);
 
+    const videoScriptPrompt = blocks.join("\n\n");
     const r = await mpt.generateScript({
       video_subject: subject.slice(0, 500),
       video_language: body.video_language ?? "",
-      paragraph_number: Math.min(Math.max(Number(body.paragraph_number) || 1, 1), 10),
-      video_script_prompt: blocks.join("\n\n"),
+      paragraph_number: requestedParagraphs,
+      video_script_prompt: videoScriptPrompt,
+      // Narrative mode replaces the engine's generic explainer system prompt
+      // wholesale (llm.py:908). Delivery rules live inside the narrative
+      // prompt already, so they are not duplicated at the user level there.
+      ...(mode === "narrative" ? { custom_system_prompt: NARRATIVE_SYSTEM_PROMPT } : {}),
     });
-    const script = r.data?.video_script ?? r.data?.response ?? "";
+    let script = r.data?.video_script ?? r.data?.response ?? "";
+    // Deterministic breath pauses: the engine's format_response strips ALL
+    // bracketed text from generated scripts (llm.py:979), so any tag the LLM
+    // wrote is already gone by now — insert them here instead. Idempotent.
+    script = insertParagraphPauses(script);
+    // Structural gate is narrative-only: explainer users did not opt into the
+    // beat contract, so paragraph-count messaging would be noise. The
+    // duration window stays meaningful for both, checked client-side.
+    const issues =
+      mode === "narrative"
+        ? checkNarrativeScript({
+            script,
+            requestedParagraphs,
+            voiceRate: Number(body.voice_rate) || undefined,
+          })
+        : [];
     await logActivity({
       kind: "script",
       input: subject.slice(0, 120),
       ok: true,
       ms: Date.now() - started,
-      meta: { chars: String(script).length, grounded, context_hint: Boolean(contextHint) },
+      meta: {
+        chars: script.length,
+        grounded,
+        context_hint: Boolean(contextHint),
+        mode,
+        prompt_chars: videoScriptPrompt.length,
+        issues: issues.length,
+      },
     });
-    return NextResponse.json({ script });
+    return NextResponse.json({ script, issues, mode });
   } catch (err) {
     const message = err instanceof Error ? err.message : "engine request failed";
     await logActivity({ kind: "script", input: subject.slice(0, 120), ok: false, ms: Date.now() - started, error: message });
