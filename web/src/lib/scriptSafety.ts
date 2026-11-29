@@ -40,6 +40,11 @@ const BANNED_PATTERNS: { rule: string; re: RegExp; fix: string }[] = [
   { rule: "bustling", re: /\bbustling\b/i, fix: "describe the sounds and movement instead" },
   { rule: "elevate", re: /\belevate\b/i, fix: "say what improves and how" },
   { rule: "unlock", re: /\bunlock\b/i, fix: "say what becomes possible, concretely" },
+  // Filler transitions/announcements: the model narrating its own storytelling
+  // instead of showing the scene (the story contract says "one visible scene").
+  { rule: "filler-transition", re: /\bhere is where it (?:gets?|got) interesting\b/i, fix: "show the turn in the scene instead of announcing it" },
+  { rule: "the-whole-secret", re: /\b(?:that is|this is|here'?s) the whole secret\b/i, fix: "state the insight plainly, with the specifics that prove it" },
+  { rule: "genuinely-surprised", re: /\bgenuinely (?:surprised|shocking|shocked|stunning|stunned)\b/i, fix: "let the surprising fact do the surprising — name it" },
 ];
 
 /** The signature LLM contrast template: "It's not X, it's Y". */
@@ -260,6 +265,59 @@ export function factLint(script: string, groundingText: string): string[] {
     }
   }
   return warnings.slice(0, 12); // cap the noise; the pattern is the signal
+}
+
+// ── Ungrounded persona-claim lint (fabrication guard) ───────────────────────
+
+/**
+ * Patterns that read as the narrator reporting a personal experiment or
+ * measurement ("I tested seven tools for thirty days", "saved me four hours a
+ * week"). When a script was generated WITHOUT research grounding there is
+ * nothing backing these claims — they are invented specifics, the exact
+ * texture fact-checkers and YouTube's "inauthentic content" reviewers punish.
+ * Deliberately narrow: only experiment/measurement verbs ("tested", "timed"),
+ * never general first-person activity ("I ran for two days" is a survival
+ * story, not a lab report — the story contract's dramatized framing stays
+ * legal). Runs only when grounding is OFF; with grounding, `factLint` does
+ * the stronger claim-level job against the actual research pack.
+ */
+const FABRICATED_PERSONA_PATTERNS: { re: RegExp; hit: string }[] = [
+  {
+    // "I tested seven of the most popular AI tools for thirty days"
+    re: /\bI (?:tested|measured|timed|tracked|benchmarked|experimented with)\b[^.!?]{0,80}?\b(?:for|over)\s+(?:a\s+)?(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|thirty|sixty|ninety)\s+(?:full\s+)?(?:days?|weeks?|months?)\b/i,
+    hit: "claims a personal test over a time period",
+  },
+  {
+    // "saving me about three hours a week" / "gave back four hours a week"
+    re: /\b(?:saves?|saved|saving|gave back|freed up)\s+(?:me\s+)?(?:about\s+|roughly\s+|around\s+|nearly\s+)?(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:hours?|minutes?|days?)\b[^.!?]{0,30}?\b(?:a|per|each)\s+(?:week|day|month)\b/i,
+    hit: "reports a time-saved measurement",
+  },
+  {
+    // "timed every minute they saved me"
+    re: /\b(?:timed|clocked)\s+(?:every|each)\s+(?:minute|second|hour)\b/i,
+    hit: "claims minute-level timing of an experiment",
+  },
+];
+
+/**
+ * One warning per script naming the invented-measurement spot and both honest
+ * fixes (ground it for real, or drop the measurement framing). Advisory only —
+ * a fabricated persona is an authenticity risk, not a removal offense.
+ */
+export function lintFabricatedPersona(script: string): SafetyFinding[] {
+  if (!script.trim() || !isLatinScript(script)) return [];
+  for (const { re, hit } of FABRICATED_PERSONA_PATTERNS) {
+    const m = script.match(re);
+    if (m) {
+      return [
+        {
+          rule: "fabricated-persona-claim",
+          message: `The script ${hit} (“${m[0].trim()}”) but was written without research grounding — enable research so the numbers are real, or rewrite the claim without invented measurements.`,
+        },
+      ];
+    }
+  }
+  return [];
 }
 
 // ── Title ↔ hook consistency (deceptive-practices guard) ────────────────────

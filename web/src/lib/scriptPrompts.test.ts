@@ -66,6 +66,13 @@ describe("NARRATIVE_SYSTEM_PROMPT — safety contract", () => {
     expect(NARRATIVE_SYSTEM_PROMPT).toContain("opinion");
   });
 
+  it("carries the anti-fabrication rule (invented measurements are banned)", () => {
+    expect(SAFETY_FRAMING_RULES).toContain("never present invented specifics as real measurements");
+    expect(NARRATIVE_SYSTEM_PROMPT).toContain("never present invented specifics as real measurements");
+    // The rule names the exact failure shape it bans — the invented experiment.
+    expect(SAFETY_FRAMING_RULES).toContain("I tested X for 30 days");
+  });
+
   it("stays inside the engine's 8000-char system-prompt cap even with persona headroom", () => {
     expect(NARRATIVE_SYSTEM_PROMPT.length).toBeLessThan(ENGINE_MAX_SYSTEM_PROMPT_CHARS - 1500);
   });

@@ -13,12 +13,12 @@ import {
   type ScriptMode,
 } from "@/lib/scriptPrompts";
 import { checkPersonaAdherence, composePersonaBlock, parsePersona } from "@/lib/persona";
-import { classifyTopicRisk } from "@/lib/topicRisk";
+import { classifyTopicClaimDensity, classifyTopicRisk } from "@/lib/topicRisk";
 import {
   checkNarrativeScript,
   insertParagraphPauses,
 } from "@/lib/scriptCheck";
-import { factLint, scanScriptSafety } from "@/lib/scriptSafety";
+import { factLint, lintFabricatedPersona, scanScriptSafety } from "@/lib/scriptSafety";
 import { auditScript } from "@/lib/audit";
 import { GROUNDING_BLOCK_MAX_CHARS } from "@/lib/constants";
 
@@ -48,23 +48,33 @@ export async function POST(req: NextRequest) {
     // failure → LLM-only script, logged but never fatal. Sources are kept
     // for the provenance trail (returned to the client and logged).
     // AUTO-GROUNDING: when the client leaves ground_context unset (auto) and
-    // the safety settings allow it, risky topics (health/crime/money/danger/
-    // conflict — classifyTopicRisk) get grounding forced on: unverifiable
-    // claims on a risky topic is the worst combination the pre-run gate can
-    // see. Explicit true/false from the client always wins.
+    // the safety settings allow it, two subject classes get grounding forced
+    // on: (a) risky topics (health/crime/money/danger/conflict —
+    // classifyTopicRisk), where unverifiable claims are the worst combination
+    // the pre-run gate can see, and (b) CLAIM-DENSE topics
+    // (classifyTopicClaimDensity: rankings, comparisons, reviews) — their
+    // deliverable is verifiable specifics, and an ungrounded model invents
+    // test results and measurements instead. Explicit true/false from the
+    // client always wins.
     const settings = await readWebUiSettings();
     const safetyCfg = safetySettingsFrom(settings.safety);
     const risk = classifyTopicRisk(subject);
+    const claimDense = classifyTopicClaimDensity(subject);
     const groundAuto =
       body.ground_context === undefined &&
       safetyCfg.grounding_auto_risky &&
-      risk.risky;
+      (risk.risky || claimDense);
     const groundContext = body.ground_context === true || groundAuto;
+    // Claim-dense topics also search the discovery idea's searchable keyword
+    // (e.g. "best ai tools" alongside the full title) — the ranking entries a
+    // script must name are what that query surfaces, not the title's phrasing.
+    const videoKeyword = String(body.video_keyword ?? "").trim();
+    const extraQueries = claimDense && videoKeyword ? [videoKeyword] : [];
     let grounded = false;
     let groundingBlock = "";
     let groundingSources: { title: string; link: string }[] = [];
     if (groundContext) {
-      const ctx = await researchContext(subject);
+      const ctx = await researchContext(subject, extraQueries);
       if (ctx) {
         grounded = true;
         groundingBlock = ctx.block.slice(0, GROUNDING_BLOCK_MAX_CHARS);
@@ -155,9 +165,15 @@ export async function POST(req: NextRequest) {
     // Fact lint (grounding consistency): when the script was grounded, every
     // number/year/proper-noun must trace back to the research pack — an
     // unmatched claim is the exact spot the LLM invented a specific.
+    // UNGROUNDED persona-claim lint: without a research pack the fact-lint
+    // has nothing to trace against, so the fabrication-prone shapes ("I
+    // tested X for thirty days") get their own deterministic check instead —
+    // the gate that would have caught the invented 30-day experiment.
     const factWarnings = grounded
       ? factLint(script, groundingBlock)
       : [];
+    const personaClaims = grounded ? [] : lintFabricatedPersona(script);
+    safety.style.push(...personaClaims);
     // Tier-2 LLM audit, only when tier 1 found no policy hit (a script that
     // already fails deterministically doesn't earn a second opinion). Never
     // fatal: auditScript returns null on any failure.
@@ -190,6 +206,8 @@ export async function POST(req: NextRequest) {
         policy_hits: safety.policy.map((f) => f.rule).join(","),
         persona_hits: personaFindings.map((f) => f.rule).join(","),
         fact_warnings: factWarnings.length,
+        ...(claimDense ? { claim_dense: true } : {}),
+        ...(extraQueries.length > 0 ? { keyword_query: videoKeyword.slice(0, 80) } : {}),
         audit_verdict: audit?.verdict ?? "skipped",
         ...(groundAuto ? { ground_auto: true, risk_domains: risk.domains.join(",") } : {}),
       },
@@ -204,8 +222,10 @@ export async function POST(req: NextRequest) {
       audit,
       grounded,
       // Auto-grounding provenance: the UI labels it so the user knows why a
-      // grounded script appeared with the toggle off.
+      // grounded script appeared with the toggle off. claim_dense names the
+      // claim-density branch that triggered it.
       ground_auto: groundAuto,
+      claim_dense: claimDense,
       risk_domains: risk.domains,
       sources: groundingSources,
       // Prompt audit: what actually rode along to the engine and what the

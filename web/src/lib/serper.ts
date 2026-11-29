@@ -264,8 +264,12 @@ export async function discover(niche: string): Promise<DiscoveryRun> {
 /**
  * Research grounding for script generation: snippets + PAA questions as
  * prompt context so scripts reference current facts and real questions.
- * Sources are returned separately (title+link) so they can be persisted with
- * the task — the provenance trail a monetization review may ask for.
+ * `extraQueries` (e.g. the discovery idea's searchable keyword for
+ * claim-dense topics) run in parallel with the primary query; each query
+ * degrades independently — one lane failing never kills the pack. Results
+ * are merged and deduplicated by link. Sources are returned separately
+ * (title+link) so they can be persisted with the task — the provenance trail
+ * a monetization review may ask for.
  */
 export interface ResearchContextResult {
   block: string;
@@ -273,28 +277,55 @@ export interface ResearchContextResult {
   sources: { title: string; link: string }[];
 }
 
+/** Hard cap on merged organic results across queries — the grounding block
+ *  is capped downstream too; more lines would only be truncated away. */
+const RESEARCH_MAX_RESULTS = 12;
+
 export async function researchContext(
   topic: string,
+  extraQueries: string[] = [],
 ): Promise<ResearchContextResult | null> {
-  try {
-    const r = await search(topic, { num: 8 });
-    const kept = r.organic.slice(0, 8);
-    const lines = [
-      "CURRENT WEB CONTEXT (verify facts, use what is relevant, ignore the rest):",
-      ...kept.map((x) => `- ${x.title}: ${x.snippet}`),
-      ...(r.peopleAlsoAsk.length
-        ? [
-            "QUESTIONS PEOPLE ASK:",
-            ...r.peopleAlsoAsk.slice(0, 5).map((p) => `- ${p.question}`),
-          ]
-        : []),
-    ].join("\n");
-    return {
-      block: lines,
-      asOf: new Date().toISOString(),
-      sources: kept.map((x) => ({ title: x.title, link: x.link })),
-    };
-  } catch {
-    return null; // graceful: no Serper key or transient failure → LLM-only
+  const queries = [topic, ...extraQueries.map((q) => q.trim())]
+    .filter((q) => q.length > 0)
+    .slice(0, 3);
+  const lanes = await Promise.all(
+    queries.map((q) =>
+      search(q, { num: 8 })
+        .then((r) => ({ q, r }))
+        .catch(() => null), // graceful per query: no key or transient failure
+    ),
+  );
+  const ok = lanes.filter((l): l is { q: string; r: Awaited<ReturnType<typeof search>> } => l !== null);
+  if (ok.length === 0) return null; // every lane failed → LLM-only script
+  // Merge across lanes, dedupe by link (the same result often answers two
+  // phrasings), keep the primary query's hits first — they anchor the topic.
+  const seen = new Set<string>();
+  const kept: SerperResult[] = [];
+  for (const lane of ok) {
+    for (const x of lane.r.organic) {
+      if (seen.has(x.link)) continue;
+      seen.add(x.link);
+      kept.push(x);
+      if (kept.length >= RESEARCH_MAX_RESULTS) break;
+    }
+    if (kept.length >= RESEARCH_MAX_RESULTS) break;
   }
+  // PAA questions from the primary lane only — they frame the topic itself,
+  // and merging PAA from every query would dilute them.
+  const paa = ok[0].r.peopleAlsoAsk;
+  const lines = [
+    "CURRENT WEB CONTEXT (verify facts, use what is relevant, ignore the rest):",
+    ...kept.map((x) => `- ${x.title}: ${x.snippet}`),
+    ...(paa.length
+      ? [
+          "QUESTIONS PEOPLE ASK:",
+          ...paa.slice(0, 5).map((p) => `- ${p.question}`),
+        ]
+      : []),
+  ].join("\n");
+  return {
+    block: lines,
+    asOf: new Date().toISOString(),
+    sources: kept.map((x) => ({ title: x.title, link: x.link })),
+  };
 }

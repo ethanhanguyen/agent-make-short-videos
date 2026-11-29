@@ -222,4 +222,78 @@ describe("researchContext", () => {
     const { researchContext } = await import("./serper");
     expect(await researchContext("deepseek v4")).toBeNull();
   });
+
+  it("merges the primary and keyword queries, deduplicating by link", async () => {
+    // Query-aware fetch mock: the keyword lane returns an extra tool the
+    // primary query missed, plus the overlap (dedupe target).
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { q?: string };
+        const organic = body.q === "deepseek v4"
+          ? [
+              { title: "DeepSeek V4 review", link: "https://a", snippet: "s a" },
+              { title: "DeepSeek vs rivals", link: "https://b", snippet: "s b" },
+            ]
+          : [
+              { title: "DeepSeek V4 review", link: "https://a", snippet: "s a" },
+              { title: "Best value AI tools", link: "https://c", snippet: "s c" },
+            ];
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({ organic, peopleAlsoAsk: [{ question: "Which AI tool saves time?" }] }),
+            { status: 200 },
+          ),
+        );
+      }),
+    );
+    const { researchContext } = await import("./serper");
+    const ctx = await researchContext("deepseek v4", ["best ai tools"]);
+    expect(ctx).not.toBeNull();
+    // three distinct links across two lanes — the shared one appears once
+    expect(ctx!.sources.map((s) => s.link)).toEqual(["https://a", "https://b", "https://c"]);
+    expect(ctx!.block).toContain("Best value AI tools");
+    // PAA frames the topic itself — primary lane only, not per-query noise
+    expect(ctx!.block).toContain("Which AI tool saves time?");
+  });
+
+  it("degrades per lane: a failing extra query never kills the pack", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { q?: string };
+        if (body.q === "boom") {
+          return Promise.resolve(new Response(JSON.stringify({ message: "quota exceeded" }), { status: 500 }));
+        }
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({ organic: [{ title: "T", link: "https://t", snippet: "s" }] }),
+            { status: 200 },
+          ),
+        );
+      }),
+    );
+    const { researchContext } = await import("./serper");
+    const ctx = await researchContext("topic", ["boom"]);
+    expect(ctx?.sources).toHaveLength(1);
+  });
+
+  it("returns null only when every lane fails", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(new Response(JSON.stringify({ message: "down" }), { status: 500 })),
+    );
+    const { researchContext } = await import("./serper");
+    expect(await researchContext("topic", ["extra"])).toBeNull();
+  });
+
+  it("ignores blank extra queries (no wasted Serper call)", async () => {
+    const fetchSpy = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ organic: [] }), { status: 200 }),
+    );
+    vi.stubGlobal("fetch", fetchSpy);
+    const { researchContext } = await import("./serper");
+    await researchContext("topic", ["  ", ""]);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+  });
 });

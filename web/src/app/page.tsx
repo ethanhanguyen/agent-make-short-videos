@@ -595,6 +595,10 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
           mode: scriptMode,
           voice_rate: voiceRate,
           ...(contextHint ? { context_hint: contextHint } : {}),
+          // The applied idea's searchable keyword: claim-dense topics search
+          // it as a second grounding lane (rankings need the entry-level
+          // sources, not the title's phrasing).
+          ...(appliedIdea ? { video_keyword: appliedIdea.idea.keyword } : {}),
         }),
       });
       const json = await r.json();
@@ -777,6 +781,7 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
               voice_rate: voiceRate,
               variant_hint: v.id,
               ...(contextHint ? { context_hint: contextHint } : {}),
+              ...(appliedIdea ? { video_keyword: appliedIdea.idea.keyword } : {}),
             }),
           }).then(async (r) => {
             const j = await r.json();

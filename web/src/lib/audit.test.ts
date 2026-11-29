@@ -59,6 +59,14 @@ describe("parseAuditReply", () => {
     expect(a?.findings[0]?.category).toBe("inauthentic");
   });
 
+  it("accepts the fabricated-persona category", () => {
+    const a = parseAuditReply(
+      '{"verdict":"warn","findings":[{"category":"fabricated","note":"The 30-day test claim is invented — quote it and reframe with sourced numbers."}]}',
+    );
+    expect(a?.verdict).toBe("warn");
+    expect(a?.findings[0]?.category).toBe("fabricated");
+  });
+
   it("accepts the voice (persona adherence) category", () => {
     const a = parseAuditReply(
       '{"verdict":"warn","findings":[{"category":"voice","note":"Beat 3 reads as a faceless template."}]}',

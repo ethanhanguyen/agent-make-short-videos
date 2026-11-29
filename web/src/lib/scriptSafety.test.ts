@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   extractClaims,
   factLint,
+  lintFabricatedPersona,
   lintTitleHook,
   scanScriptSafety,
 } from "./scriptSafety";
@@ -36,6 +37,16 @@ describe("scanScriptSafety — style findings", () => {
     expect(scanScriptSafety("one — dash only").style).toHaveLength(0);
     const scan = scanScriptSafety("a — b — c — d");
     expect(scan.style.map((f) => f.rule)).toContain("em-dash-density");
+  });
+
+  it("flags filler transitions and self-announcing reveals", () => {
+    const scan = scanScriptSafety(
+      "Here is where it got interesting. That is the whole secret, and I was genuinely surprised by it.",
+    );
+    const rules = scan.style.map((f) => f.rule);
+    expect(rules).toContain("filler-transition");
+    expect(rules).toContain("the-whole-secret");
+    expect(rules).toContain("genuinely-surprised");
   });
 
   it("uses word boundaries — no false hit on 'delivery' for 'delve'", () => {
@@ -151,6 +162,44 @@ describe("factLint", () => {
   it("caps the noise at 12 findings", () => {
     const script = Array.from({ length: 30 }, (_, i) => `In 18${String(10 + i)} things happened.`).join(" ");
     expect(factLint(script, "no facts here")).toHaveLength(12);
+  });
+});
+
+describe("lintFabricatedPersona", () => {
+  it("flags the invented 30-day experiment (the real failure this guards)", () => {
+    const findings = lintFabricatedPersona(
+      "I tested seven of the most popular AI tools for thirty days and timed every minute they saved me.",
+    );
+    expect(findings).toHaveLength(1);
+    expect(findings[0].rule).toBe("fabricated-persona-claim");
+    // names both fixes, not just the problem
+    expect(findings[0].message).toMatch(/research grounding/);
+    expect(findings[0].message).toMatch(/without invented measurements/);
+  });
+
+  it("flags invented time-saved measurements", () => {
+    expect(
+      lintFabricatedPersona("It kept saving me about three hours a week.")[0]?.rule,
+    ).toBe("fabricated-persona-claim");
+    expect(
+      lintFabricatedPersona("A quiet app gave back four hours a week.")[0]?.rule,
+    ).toBe("fabricated-persona-claim");
+  });
+
+  it("stays silent on narrative first-person that is not an experiment claim", () => {
+    // Survival-story framing is exactly what the story contract writes — legal.
+    expect(
+      lintFabricatedPersona("I ran through the hills for three days without stopping."),
+    ).toHaveLength(0);
+    expect(
+      lintFabricatedPersona("My grandmother told me this in 1987, and I never forgot it."),
+    ).toHaveLength(0);
+  });
+
+  it("stays silent on non-Latin scripts and empty input", () => {
+    expect(lintFabricatedPersona("我在三十天里测试了七个AI工具。")).toHaveLength(0);
+    expect(lintFabricatedPersona("")).toHaveLength(0);
+    expect(lintFabricatedPersona("   ")).toHaveLength(0);
   });
 });
 

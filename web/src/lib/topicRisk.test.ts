@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { classifyTopicRisk } from "./topicRisk";
+import { classifyTopicClaimDensity, classifyTopicRisk } from "./topicRisk";
 
 describe("classifyTopicRisk", () => {
   it("flags health subjects", () => {
@@ -37,5 +37,31 @@ describe("classifyTopicRisk", () => {
 
   it("handles empty input", () => {
     expect(classifyTopicRisk("")).toEqual({ risky: false, domains: [] });
+  });
+});
+
+describe("classifyTopicClaimDensity", () => {
+  it("flags the exact failure case: a ranking topic", () => {
+    expect(
+      classifyTopicClaimDensity("The best AI tools ranked: which ones actually save you time"),
+    ).toBe(true);
+  });
+
+  it("flags comparisons, reviews and listicles", () => {
+    expect(classifyTopicClaimDensity("Notion vs Obsidian: which one is better")).toBe(true);
+    expect(classifyTopicClaimDensity("5 best travel apps for solo trips")).toBe(true);
+    expect(classifyTopicClaimDensity("We reviewed the top robot vacuums")).toBe(true);
+    expect(classifyTopicClaimDensity("7 reasons your codewords keep failing")).toBe(true);
+  });
+
+  it("passes narrative and historical topics", () => {
+    expect(classifyTopicClaimDensity("How the Titanic sank in 1912")).toBe(false);
+    expect(classifyTopicClaimDensity("The heist that fooled the police")).toBe(false);
+    expect(classifyTopicClaimDensity("The vitamin that doctors said was useless")).toBe(false);
+  });
+
+  it("treats non-Latin and empty subjects as not claim-dense (scope rule)", () => {
+    expect(classifyTopicClaimDensity("十大最佳AI工具排名")).toBe(false);
+    expect(classifyTopicClaimDensity("")).toBe(false);
   });
 });

@@ -19,7 +19,7 @@ import {
   DEFAULT_VIDEO_SOURCE,
 } from "@/lib/constants";
 import { recordTask, readTaskIndex } from "@/lib/tasksIndex";
-import { scanScriptSafety } from "@/lib/scriptSafety";
+import { lintFabricatedPersona, scanScriptSafety } from "@/lib/scriptSafety";
 import { checkPersonaAdherence, parsePersona } from "@/lib/persona";
 import { checkChannelSimilarity } from "@/lib/channelSimilarity";
 import { readWebUiSettings, safetySettingsFrom } from "@/lib/config";
@@ -157,7 +157,13 @@ export async function POST(req: NextRequest) {
     let safetyStyle = 0;
     if (typeof params.video_script === "string" && params.video_script.trim()) {
       const scan = scanScriptSafety(params.video_script);
-      safetyStyle = scan.style.length;
+      // The submit path has no grounding context of its own, so the
+      // fabricated-persona lint applies unconditionally here (style-level:
+      // recorded in the count and surfaced by the pre-render panel; the
+      // script route's grounded variant skips it when the pack backs the
+      // numbers).
+      const personaClaims = lintFabricatedPersona(params.video_script);
+      safetyStyle = scan.style.length + personaClaims.length;
       if (scan.policy.length > 0) {
         const message = `Script failed the monetization-safety check: ${scan.policy
           .map((f) => f.message)

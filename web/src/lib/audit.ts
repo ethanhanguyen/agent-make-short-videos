@@ -10,6 +10,7 @@ import { chat, parseJsonObject } from "./llm";
 export interface AuditFinding {
   /** One of the policy buckets: inauthentic | ai-writing | medical |
    *  dangerous | harassment | impersonation | copyright | deception | esda |
+   *  fabricated (invented personal experiments/measurements) |
    *  voice (persona adherence — does it read as the channel's creator). */
   category: string;
   note: string;
@@ -29,6 +30,7 @@ const AUDIT_CATEGORIES = [
   "impersonation",
   "copyright",
   "deception",
+  "fabricated",
   "esda",
   "voice",
 ] as const;
@@ -39,7 +41,7 @@ const SYSTEM_PROMPT = [
   "You audit short-video narration scripts for YouTube policy and monetization risk.",
   "Reply ONLY as JSON: {\"verdict\":\"ok\"|\"warn\",\"findings\":[{\"category\":\"...\",\"note\":\"...\"}]}.",
   `category is one of: ${AUDIT_CATEGORIES.join(", ")}.`,
-  'Judge the script a YouTube policy reviewer would see: mass-produced template texture (inauthentic), machine-written language (ai-writing), medical claims (medical), harmful instructions (dangerous), naming/private-person attacks (harassment), impersonating real people/brands (impersonation), unlicensed footage/music references (copyright), a hook that breaks the title promise (deception). "esda": note when a risky topic is NOT framed educationally/documentary — that framing is what keeps such videos up. "voice": judge whether the script actually sounds like a specific authored creator with their own opinions, or a faceless template — quote which sentence fails.',
+  'Judge the script a YouTube policy reviewer would see: mass-produced template texture (inauthentic), machine-written language (ai-writing), medical claims (medical), harmful instructions (dangerous), naming/private-person attacks (harassment), impersonating real people/brands (impersonation), unlicensed footage/music references (copyright), a hook that breaks the title promise (deception). "fabricated": the script reports a personal experiment or measurement the narrator could not actually have performed (e.g. "I tested seven tools for thirty days and timed every minute") — quote the sentence and say what real, sourced framing would replace it. "esda": note when a risky topic is NOT framed educationally/documentary — that framing is what keeps such videos up. "voice": judge whether the script actually sounds like a specific authored creator with their own opinions, or a faceless template — quote which sentence fails.',
   "Max 5 findings, most serious first, one actionable sentence each. A clean script gets verdict \"ok\" and an empty findings array. Never invent problems to seem thorough.",
 ].join(" ");
 

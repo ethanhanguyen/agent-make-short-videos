@@ -27,6 +27,24 @@ export interface TopicRisk {
   domains: string[];
 }
 
+/**
+ * Claim-dense classification (deterministic, no LLM): subjects whose
+ * deliverable is a comparison, ranking or review ("best X ranked", "5 tools
+ * compared", "which one wins"). These scripts live or die on verifiable
+ * specifics — the model left ungrounded invents rankings, test results and
+ * time-saved measurements (the exact fabrication the fact-lint cannot see
+ * because it never ran) — so grounding is force-enabled for them exactly like
+ * risky topics. Same precision-over-recall trade as classifyTopicRisk: a
+ * false positive costs one Serper query, a miss costs an invented ranking.
+ */
+const CLAIM_DENSE_RE =
+  /\b(?:ranked|ranking|rankings|vs\.?|versus|compared?|comparison|reviewed|reviews?|which (?:one|tool|app|product|is better))\b|\b(?:best|top|worst)\b[^.!?]{0,40}\b(?:tools?|apps?|ways?|things?|products?|sites?|services?|ais?|ai tools?)\b|\b\d+\s+(?:best|top|tools|apps|ways|things|reasons|tips|products|sites)\b/i;
+
+export function classifyTopicClaimDensity(subject: string): boolean {
+  if (!subject.trim() || !isLatinScript(subject)) return false;
+  return CLAIM_DENSE_RE.test(subject);
+}
+
 function isLatinScript(text: string): boolean {
   const latin = (text.match(/[A-Za-z]/g) ?? []).length;
   return latin > text.replace(/\s/g, "").length / 2;

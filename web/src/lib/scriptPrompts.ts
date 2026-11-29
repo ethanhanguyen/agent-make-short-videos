@@ -24,6 +24,7 @@ export const SAFETY_FRAMING_RULES = [
   "Health: never state that anything cures, treats or reverses a condition — frame health topics as history, stories or what people believed.",
   "Safety: never give step-by-step instructions for anything that could hurt someone — tell the story of what happened, not how to do it.",
   "Legal: use “alleged” for anything unproven, rely on public sources only, and keep opinions clearly framed as opinions.",
+  "Honesty: never present invented specifics as real measurements — never claim personal tests, experiments or timed results (“I tested X for 30 days”, “it saved me 4 hours a week”) unless the grounding context or the user provided them. Dramatized framing is allowed; invented verifiable data is not. Draw specifics for comparative claims from real, reported experience instead.",
   "The first sentence must confirm the promise the video's title makes — the hook and the packaging must agree.",
 ].join(" ");
 

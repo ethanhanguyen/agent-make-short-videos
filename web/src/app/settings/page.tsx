@@ -642,7 +642,7 @@ export default function SettingsPage() {
         <Toggle
           checked={groundingAutoRisky}
           onChange={setGroundingAutoRisky}
-          label="Auto-enable research grounding on risky topics (health, crime, money, danger, conflict)"
+          label="Auto-enable research grounding on risky topics (health, crime, money, danger, conflict) and claim-dense topics (rankings, comparisons, reviews)"
         />
       </section>
 
