@@ -2,15 +2,18 @@
 // discovery and research grounding. Optional feature — degrades gracefully.
 
 import { readWebUiSettings } from "./config";
-import { chat, parseJsonObjectArray } from "./llm";
+import { chat, parseJsonArrayLenient } from "./llm";
 import { record } from "./costServer";
 import { logActivity } from "./activity";
 import {
+  DISCOVERY_LLM_MAX_TOKENS,
+  DISCOVERY_LLM_RETRIES,
   DISCOVERY_MAX_IDEAS,
   DISCOVERY_NEWS_RESULTS,
   DISCOVERY_NEWS_WINDOW,
   DISCOVERY_PAA_RESULTS,
   DISCOVERY_WEB_RESULTS,
+  LLM_RAW_EXCERPT_CHARS,
 } from "./constants";
 
 const SERPER_URL = "https://google.serper.dev";
@@ -193,38 +196,67 @@ export async function discover(niche: string): Promise<DiscoveryRun> {
     ...related.map((s) => `- ${s}`),
   ].join("\n");
 
-  const out = await chat(
-    [
-      {
-        role: "system",
-        content:
-          'You turn live search signals into short-video topics. Reply ONLY with a JSON array of objects: [{"subject": "...", "keyword": "...", "angle": "...", "heat": "why now", "sources": ["exact news title from RECENT NEWS"]}]. '
-          + `${DISCOVERY_MAX_IDEAS} items. "subject" is a specific hook-ready title under 80 characters. "keyword" is a 2-5 word searchable phrase someone would actually type (this drives stock-footage search — concrete, not clickbait). "sources" lists 1-3 news titles copied verbatim from the RECENT NEWS block that support the idea; use an empty array when the idea rests on autocomplete/related signals instead. Ideas must be grounded in the signals, never invented.`,
-      },
-      {
-        role: "user",
-        content: `Niche: "${niche}"\n\n${factBlock}\n\nGenerate ${DISCOVERY_MAX_IDEAS} short-video topic ideas grounded in these signals.`,
-      },
-    ],
-    { temperature: 0.9, maxTokens: 1200 },
-  );
-  const parsed = parseJsonObjectArray<Discovery>(out);
-  if (!Array.isArray(parsed) || parsed.length === 0) {
-    throw new Error("discovery LLM returned no parseable ideas");
+  const systemPrompt =
+    'You turn live search signals into short-video topics. Reply ONLY with a JSON array of objects: [{"subject": "...", "keyword": "...", "angle": "...", "heat": "why now", "sources": ["exact news title from RECENT NEWS"]}]. '
+    + `${DISCOVERY_MAX_IDEAS} items. "subject" is a specific hook-ready title under 80 characters. "keyword" is a 2-5 word searchable phrase someone would actually type (this drives stock-footage search — concrete, not clickbait). "sources" lists 1-3 news titles copied verbatim from the RECENT NEWS block that support the idea; use an empty array when the idea rests on autocomplete/related signals instead. Ideas must be grounded in the signals, never invented.`;
+  const baseMessages = [
+    { role: "system", content: systemPrompt },
+    {
+      role: "user",
+      content: `Niche: "${niche}"\n\n${factBlock}\n\nGenerate ${DISCOVERY_MAX_IDEAS} short-video topic ideas grounded in these signals.`,
+    },
+  ];
+
+  /** Validate one LLM reply into usable ideas; [] when unusable. */
+  const toIdeas = (out: string): Discovery[] =>
+    parseJsonArrayLenient<Discovery>(out)
+      .filter((i) => typeof i.keyword === "string" && i.keyword.trim() && typeof i.subject === "string" && i.subject.trim())
+      .map((i) => ({
+        subject: i.subject.trim(),
+        keyword: i.keyword.trim(),
+        angle: String(i.angle ?? "").trim(),
+        heat: String(i.heat ?? "").trim(),
+        ...(Array.isArray(i.sources) ? { sources: i.sources.map(String) } : {}),
+      }));
+
+  let ideas: Discovery[] = [];
+  for (let attempt = 0; attempt <= DISCOVERY_LLM_RETRIES; attempt++) {
+    const messages =
+      attempt === 0
+        ? baseMessages
+        : [
+            ...baseMessages,
+            {
+              role: "user",
+              content:
+                "Your previous reply could not be parsed as a JSON array (it may have been cut off mid-array or wrapped in prose). Reply again with ONLY the JSON array of idea objects — no prose, no code fences, complete brackets.",
+            },
+          ];
+    const out = await chat(messages, {
+      temperature: 0.9,
+      maxTokens: DISCOVERY_LLM_MAX_TOKENS,
+    });
+    ideas = toIdeas(out);
+    if (ideas.length > 0) break;
+    // Parse failure — never silent: log the raw excerpt (LLM output only, no
+    // secrets) so any future occurrence is diagnosable from the activity log.
+    const excerpt = out.trim().slice(0, LLM_RAW_EXCERPT_CHARS);
+    await logActivity({
+      kind: "discover",
+      input: niche.slice(0, 120),
+      ok: false,
+      ms: 0,
+      error:
+        excerpt.length > 0
+          ? `discovery LLM reply unparseable (attempt ${attempt + 1}/${DISCOVERY_LLM_RETRIES + 1}); raw: ${excerpt}`
+          : `discovery LLM returned empty content (attempt ${attempt + 1}/${DISCOVERY_LLM_RETRIES + 1}) — model may be a reasoning variant or unavailable`,
+      meta: { attempt: attempt + 1 },
+    });
   }
-  // Drop malformed entries (missing keyword = unusable downstream) and trim
-  // every field so logged meta and UI lengths are honest.
-  const ideas = parsed
-    .filter((i) => typeof i.keyword === "string" && i.keyword.trim() && typeof i.subject === "string" && i.subject.trim())
-    .map((i) => ({
-      subject: i.subject.trim(),
-      keyword: i.keyword.trim(),
-      angle: String(i.angle ?? "").trim(),
-      heat: String(i.heat ?? "").trim(),
-      ...(Array.isArray(i.sources) ? { sources: i.sources.map(String) } : {}),
-    }));
   if (ideas.length === 0) {
-    throw new Error("discovery LLM ideas missing subject/keyword");
+    throw new Error(
+      "discovery LLM returned no parseable ideas after retry — see the activity log for the raw reply",
+    );
   }
   return { ideas, degraded, signals: { news: newsItems, paa, autocomplete: autocompleteQueries, related } };
 }

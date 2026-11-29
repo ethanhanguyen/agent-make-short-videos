@@ -97,16 +97,53 @@ describe("discover", () => {
     );
   });
 
-  it("throws when the LLM output is unparseable", async () => {
+  it("retries once with a corrective prompt when the reply is unparseable", async () => {
     vi.stubGlobal("fetch", serperFetch());
-    chatMock.mockResolvedValue("no json here");
-    await expect(discover("ai tools")).rejects.toThrow("no parseable ideas");
+    // First reply: prose only — beyond repair (repair covers truncation, not this).
+    chatMock.mockResolvedValueOnce("Here are my ideas! First, let's talk about...");
+    chatMock.mockResolvedValueOnce(
+      JSON.stringify([{ subject: "S2", keyword: "k two", angle: "a", heat: "h" }]),
+    );
+    const run = await discover("ai tools");
+    expect(run.ideas[0].keyword).toBe("k two");
+    expect(chatMock).toHaveBeenCalledTimes(2);
+    const corrective = chatMock.mock.calls[1][0].at(-1)!.content;
+    expect(corrective).toContain("could not be parsed as a JSON array");
+    expect(vi.mocked(logActivity)).toHaveBeenCalledWith(
+      expect.objectContaining({
+        ok: false,
+        error: expect.stringContaining("raw: Here are my ideas"),
+      }),
+    );
   });
 
-  it("throws when every idea lacks a usable subject/keyword", async () => {
+  it("recovers a truncated reply without a retry when repair suffices", async () => {
     vi.stubGlobal("fetch", serperFetch());
-    chatMock.mockResolvedValue(JSON.stringify([{ angle: "no subject or keyword" }]));
-    await expect(discover("ai tools")).rejects.toThrow("missing subject/keyword");
+    chatMock.mockResolvedValueOnce(
+      '[{"subject":"S1","keyword":"k one","angle":"a","heat":"h"}, {"sub',
+    );
+    const run = await discover("ai tools");
+    expect(run.ideas[0].keyword).toBe("k one");
+    expect(chatMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("throws after exhausting retries, pointing at the logged excerpt", async () => {
+    vi.stubGlobal("fetch", serperFetch());
+    chatMock.mockResolvedValue("prose only, no array");
+    await expect(discover("ai tools")).rejects.toThrow(
+      "no parseable ideas after retry",
+    );
+    expect(chatMock).toHaveBeenCalledTimes(2); // 1 initial + 1 retry
+    const logged = vi.mocked(logActivity).mock.calls.map((c) => c[0]);
+    expect(logged.filter((l) => l.error?.includes("raw: prose only"))).toHaveLength(2);
+  });
+
+  it("reports empty content distinctly (reasoning-style model symptom)", async () => {
+    vi.stubGlobal("fetch", serperFetch());
+    chatMock.mockResolvedValue("");
+    await expect(discover("ai tools")).rejects.toThrow("no parseable ideas after retry");
+    const logged = vi.mocked(logActivity).mock.calls.map((c) => c[0]);
+    expect(logged[0].error).toContain("empty content");
   });
 
   it("drops entries without a keyword but keeps valid siblings", async () => {

@@ -118,3 +118,50 @@ export function parseJsonObjectArray<T>(text: string): T[] {
     return [];
   }
 }
+
+/**
+ * Lenient JSON-array extraction for LLM replies, in escalating order:
+ * 1. direct JSON.parse of the whole reply (the well-behaved case);
+ * 2. code-fence/first-[-to-last-] slice (existing parseJsonObjectArray);
+ * 3. truncation repair — models that hit the token budget sever the closing
+ *    `]` and often the tail object; drop trailing commas and incomplete
+ *    trailing objects, then close the array. Every other failure mode
+ *    (prose-only, empty) returns [] and the caller decides what to log.
+ */
+export function parseJsonArrayLenient<T>(text: string): T[] {
+  const trimmed = text.trim();
+  if (trimmed) {
+    try {
+      const direct = JSON.parse(trimmed);
+      if (Array.isArray(direct)) return direct as T[];
+      if (direct && typeof direct === "object") {
+        // Object-wrapped replies ({"ideas": [...]}): any array-valued key.
+        for (const v of Object.values(direct as Record<string, unknown>)) {
+          if (Array.isArray(v)) return v as T[];
+        }
+      }
+    } catch {
+      /* fall through to slicing/repair */
+    }
+  }
+  const sliced = parseJsonObjectArray<T>(trimmed);
+  if (sliced.length > 0) return sliced;
+
+  // Truncation repair: from the first "[", trim back to the last complete
+  // object and close the array. Bounded attempts, never throws.
+  const start = trimmed.indexOf("[");
+  if (start === -1) return [];
+  let body = trimmed.slice(start + 1).replace(/,\s*$/, "");
+  for (let tries = 0; tries < 12; tries++) {
+    try {
+      const arr = JSON.parse(`[${body}]`);
+      if (Array.isArray(arr)) return arr as T[];
+    } catch {
+      // Keep everything through the last complete object's closing brace.
+      const lastBrace = body.lastIndexOf("}");
+      if (lastBrace === -1) return [];
+      body = body.slice(0, lastBrace + 1);
+    }
+  }
+  return [];
+}

@@ -116,6 +116,18 @@ export const DISCOVERY_NEWS_WINDOW = "7d";
 export const DISCOVERY_PAA_RESULTS = 6;
 /** Ideas the discovery LLM must return. */
 export const DISCOVERY_MAX_IDEAS = 6;
+/** Token budget for the discovery LLM call. 6 ideas × (hook + keyword +
+ *  angle + why-now + cited news titles) can exceed 1200 tokens for wordy
+ *  niches — truncation severs the closing bracket and the parse fails with
+ *  "no parseable ideas" (seen live on niche "learn ai cheap"). */
+export const DISCOVERY_LLM_MAX_TOKENS = 2000;
+/** Cap on the raw LLM-output excerpt logged when parsing fails — enough to
+ *  diagnose (truncated? prose? object-wrapped?), never a context flood. */
+export const LLM_RAW_EXCERPT_CHARS = 300;
+/** How many times the discovery LLM is asked for a parseable reply
+ *  (1 initial + retries). A corrective retry converts one-off format
+ *  flakiness into a solid parse; more retries would just hide real issues. */
+export const DISCOVERY_LLM_RETRIES = 1;
 /** News older than this contributes zero freshness (days). */
 export const DISCOVERY_FRESHNESS_MAX_AGE_DAYS = 14;
 /** Age (days) at/below which freshness is a perfect 1.0. */
