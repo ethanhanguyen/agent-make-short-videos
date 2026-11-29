@@ -36,7 +36,7 @@ Only the **selected** provider's keys are written; the others are left as-is.
 
 | Key | Notes |
 | --- | --- |
-| `video_source` | `pexels` · `pixabay` · `coverr` (free stock; AI-generation sources exist in the engine but are not default-exposed — they bill per clip) |
+| `video_source` | `pixabay` · `coverr` · `pexels` (legacy — no longer issues keys) · leave **unset for auto**: the web UI resolves the best keyed stock source per task (pixabay → coverr → pexels); paid AI-generation sources (ofox etc.) exist but are never auto-selected — they bill per clip |
 | `pexels_api_keys` · `pixabay_api_keys` · `coverr_api_keys` | TOML arrays; comma-separated input = key rotation |
 
 ### Render & subtitles

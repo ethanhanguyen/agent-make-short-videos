@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { sourceKeyStatusFrom } from "./config";
+import {
+  resolveDefaultSource,
+  sourceKeyStatusFrom,
+  videoSourceBadgeFrom,
+  type EngineConfigView,
+} from "./config";
 
 const cfg = (over: Partial<Record<"pexels_api_keys" | "pixabay_api_keys" | "coverr_api_keys" | "ofox_api_key", string>> = {}) => ({
   pexels_api_keys: "",
@@ -50,5 +55,68 @@ describe("sourceKeyStatusFrom", () => {
     expect(
       sourceKeyStatusFrom(cfg({ pixabay_api_keys: "y" }), "coverr").alternative,
     ).toBe("pixabay");
+  });
+});
+
+describe("resolveDefaultSource", () => {
+  it("returns null when nothing is keyed", () => {
+    expect(resolveDefaultSource(cfg())).toBeNull();
+  });
+
+  it("picks the highest-preference keyed stock source (pixabay > coverr > pexels)", () => {
+    expect(resolveDefaultSource(cfg({ pixabay_api_keys: "k" }))).toBe("pixabay");
+    expect(resolveDefaultSource(cfg({ coverr_api_keys: "k" }))).toBe("coverr");
+    // pexels keyed but deprecated — pixabay wins when both exist
+    expect(
+      resolveDefaultSource(cfg({ pexels_api_keys: "k", pixabay_api_keys: "k2" })),
+    ).toBe("pixabay");
+    expect(resolveDefaultSource(cfg({ pexels_api_keys: "k" }))).toBe("pexels");
+  });
+
+  it("never auto-selects the paid ofox source", () => {
+    expect(resolveDefaultSource(cfg({ ofox_api_key: "sk-of-x" }))).toBeNull();
+  });
+
+  it("treats whitespace-only keys as missing", () => {
+    expect(resolveDefaultSource(cfg({ pixabay_api_keys: "   " }))).toBeNull();
+  });
+});
+
+describe("videoSourceBadgeFrom", () => {
+  const badgeCfg = (
+    over: Partial<Pick<EngineConfigView, "video_source" | "pexels_api_keys" | "pixabay_api_keys" | "coverr_api_keys" | "ofox_api_key">> = {},
+  ) =>
+    ({
+      video_source: "pexels",
+      pexels_api_keys: "",
+      pixabay_api_keys: "",
+      coverr_api_keys: "",
+      ofox_api_key: "",
+      ...over,
+    }) as EngineConfigView;
+
+  it("passes a keyed source without an action", () => {
+    const b = videoSourceBadgeFrom(badgeCfg({ video_source: "pixabay", pixabay_api_keys: "k" }));
+    expect(b.ok).toBe(true);
+    expect(b.action).toBeUndefined();
+  });
+
+  it("fails a keyless source and offers the configured alternative as a one-click action", () => {
+    const b = videoSourceBadgeFrom(badgeCfg({ video_source: "pexels", pixabay_api_keys: "k" }));
+    expect(b.ok).toBe(false);
+    expect(b.hint).toContain("Pixabay, which is configured");
+    expect(b.action).toEqual({ source: "pixabay" });
+  });
+
+  it("points at a free key when no alternative is configured either", () => {
+    const b = videoSourceBadgeFrom(badgeCfg());
+    expect(b.ok).toBe(false);
+    expect(b.hint).toContain("add a free Pixabay or Coverr key");
+    expect(b.action).toBeUndefined();
+  });
+
+  it("passes ungated sources (AI generation, local)", () => {
+    const b = videoSourceBadgeFrom(badgeCfg({ video_source: "wavespeed" }));
+    expect(b.ok).toBe(true);
   });
 });

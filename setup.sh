@@ -81,5 +81,5 @@ cd ..
 echo
 echo "✅ Setup complete. Next:"
 echo "   1) ./dev.sh          (starts engine :${ENGINE_PORT} + web UI :3000)"
-echo "   2) open http://localhost:3000/settings  (add LLM + Pexels keys)"
+echo "   2) open http://localhost:3000/settings  (add LLM + Pixabay or Coverr key)"
 echo "   3) open http://localhost:3000             (create videos)"

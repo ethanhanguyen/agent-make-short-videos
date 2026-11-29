@@ -69,7 +69,7 @@ required for a full run:
 1. **LLM provider** — ask the user for one of:
    - a Vercel AI Gateway key (`AI_GATEWAY_API_KEY`, model `zai/glm-5.3-flash`), or
    - any OpenAI-compatible key (OpenAI / DeepSeek / Moonshot / OpenRouter / Gemini).
-2. **Stock-footage key** — Pexels / Pixabay / Coverr (free tiers; ask the user, or point them to the URLs in `docs/CONFIGURATION.md`).
+2. **Stock-footage key** — Pixabay / Coverr (free tiers; ask the user, or point them to the URLs in `docs/CONFIGURATION.md`). Pexels is legacy (no longer issues keys) — only use it if the user already has a key.
 
 Optional: Serper key (trending-topic Discover panel).
 
@@ -78,8 +78,10 @@ Optional: Serper key (trending-topic Discover panel).
 ```bash
 curl -s -X PUT http://localhost:3000/api/mpt/config \
   -H 'Content-Type: application/json' \
-  -d '{"llm_provider":"openai","providerValues":{"openai_api_key":"<KEY>","openai_base_url":"https://ai-gateway.vercel.sh/v1","openai_model_name":"zai/glm-5.3-flash"},"pexels_api_keys":"<KEY>"}'
+  -d '{"llm_provider":"openai","providerValues":{"openai_api_key":"<KEY>","openai_base_url":"https://ai-gateway.vercel.sh/v1","openai_model_name":"zai/glm-5.3-flash"},"pixabay_api_keys":"<KEY>"}'
 ```
+
+(Pexels no longer issues API keys — use `pixabay_api_keys` or `coverr_api_keys`.)
 
 (Adjust provider fields to what the user gave. Direct `config.toml` editing is
 allowed as fallback, but note v1.3.11 keeps these keys inside the `[app]`

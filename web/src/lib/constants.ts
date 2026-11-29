@@ -210,6 +210,15 @@ export const SOURCE_LABELS: Record<string, string> = {
   coverr: "Coverr",
   ofox: "OFox AI",
 };
+/** Stock sources gated on an API key (ofox is paid AI generation, not stock). */
+export const STOCK_SOURCES = ["pexels", "pixabay", "coverr"] as const;
+/** Auto-resolution preference order. Pexels is LAST: it no longer issues API
+ *  keys (deprecated for new users) while existing keys keep working, and
+ *  docs/QUALITY.md ranks pixabay > coverr on general footage quality. */
+export const STOCK_SOURCE_PREFERENCE = ["pixabay", "coverr", "pexels"] as const;
+/** Last-ditch label when nothing at all is keyed — the badge and preflight
+ *  must still name a concrete source rather than an empty string. */
+export const DEFAULT_VIDEO_SOURCE = "pexels";
 /** The engine reads config.toml once at startup — a freshly added key is not
  *  visible to a running engine until restart (web config route states this). */
 export const ENGINE_RESTART_NOTE =

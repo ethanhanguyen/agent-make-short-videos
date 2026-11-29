@@ -12,6 +12,11 @@ import path from "node:path";
 import { parse, stringify } from "smol-toml";
 import { ENGINE_DIR } from "./mpt";
 import { OFOX_MODEL_PRESETS } from "./ofox";
+import {
+  DEFAULT_VIDEO_SOURCE,
+  SOURCE_LABELS,
+  STOCK_SOURCE_PREFERENCE,
+} from "./constants";
 
 const configTomlPath = path.resolve(ENGINE_DIR, "config.toml");
 const webuiJsonPath = path.resolve(ENGINE_DIR, "webui.json");
@@ -86,6 +91,9 @@ export interface EngineConfigView {
   llm_provider: string;
   providerValues: Record<string, Record<string, string>>;
   video_source: string;
+  /** False when video_source was resolved from key presence (auto mode) —
+   *  the create form stays on "auto" so later key additions are followed. */
+  video_source_explicit: boolean;
   pexels_api_keys: string;
   pixabay_api_keys: string;
   coverr_api_keys: string;
@@ -102,6 +110,11 @@ export async function readEngineConfig(): Promise<EngineConfigView> {
   const raw = await readFile(configTomlPath, "utf8");
   const cfg = parse(raw) as Toml;
   const s = (k: ManagedKey) => asString(getRaw(cfg, k));
+  const pexels_api_keys = keysToString(getRaw(cfg, "pexels_api_keys"));
+  const pixabay_api_keys = keysToString(getRaw(cfg, "pixabay_api_keys"));
+  const coverr_api_keys = keysToString(getRaw(cfg, "coverr_api_keys"));
+  const ofox_api_key = s("ofox_api_key");
+  const explicitSource = s("video_source");
   return {
     llm_provider: s("llm_provider") || "openai",
     providerValues: Object.fromEntries(
@@ -114,13 +127,17 @@ export async function readEngineConfig(): Promise<EngineConfigView> {
         ),
       ]),
     ),
-    video_source: s("video_source") || "pexels",
-    pexels_api_keys: keysToString(getRaw(cfg, "pexels_api_keys")),
-    pixabay_api_keys: keysToString(getRaw(cfg, "pixabay_api_keys")),
-    coverr_api_keys: keysToString(getRaw(cfg, "coverr_api_keys")),
+    video_source:
+      explicitSource ||
+      resolveDefaultSource({ pexels_api_keys, pixabay_api_keys, coverr_api_keys, ofox_api_key }) ||
+      DEFAULT_VIDEO_SOURCE,
+    video_source_explicit: explicitSource.length > 0,
+    pexels_api_keys,
+    pixabay_api_keys,
+    coverr_api_keys,
     subtitle_provider: s("subtitle_provider") || "edge",
     video_codec: s("video_codec") || "libx264",
-    ofox_api_key: s("ofox_api_key"),
+    ofox_api_key,
     ofox_text_to_video_model: s("ofox_text_to_video_model") || OFOX_MODEL_PRESETS[0].model,
     ofox_min_duration: Number(getRaw(cfg, "ofox_min_duration")) || OFOX_MODEL_PRESETS[0].minDuration,
     ofox_max_duration: Number(getRaw(cfg, "ofox_max_duration")) || OFOX_MODEL_PRESETS[0].maxDuration,
@@ -294,9 +311,60 @@ export function sourceKeyField(source: string): string | undefined {
   return SOURCE_KEY_FIELDS[source as GatedSource];
 }
 
-/** Settings-driven validation used for health/preflight badges. */export async function configBadges(): Promise<
-  { name: string; ok: boolean; hint: string }[]
-> {
+/**
+ * First stock source with a key, in preference order (constants:
+ * STOCK_SOURCE_PREFERENCE). Pure. Paid sources (ofox) are NEVER
+ * auto-selected — cost decisions must stay opt-in. Returns null when
+ * nothing is keyed; callers fall back to DEFAULT_VIDEO_SOURCE.
+ */
+export function resolveDefaultSource(
+  cfg: Pick<EngineConfigView, GatedKeyField>,
+): string | null {
+  for (const source of STOCK_SOURCE_PREFERENCE) {
+    const field = SOURCE_KEY_FIELDS[source];
+    if (((cfg[field] as string | undefined) ?? "").trim().length > 0) return source;
+  }
+  return null;
+}
+
+/** Shape of the health/config badges consumed by the create page banner. */
+export interface ConfigBadge {
+  name: string;
+  ok: boolean;
+  hint: string;
+  /** One-click fix target: a configured alternative source. Absent when the
+   *  fix requires the settings page (adding a key). */
+  action?: { source: string };
+}
+
+/**
+ * Pure core for the video-source badge — configBadges drives it, tests verify
+ * it without touching config.toml. Reads the (already resolved) video_source
+ * and turns sourceKeyStatusFrom into user-facing hint + optional action.
+ */
+export function videoSourceBadgeFrom(cfg: EngineConfigView): ConfigBadge {
+  const status = sourceKeyStatusFrom(cfg, cfg.video_source);
+  if (!status.gated) {
+    return { name: "Video material source", ok: true, hint: `source "${cfg.video_source}" (ungated)` };
+  }
+  if (status.keyPresent) {
+    return { name: "Video material source", ok: true, hint: `source "${cfg.video_source}" key configured` };
+  }
+  const alt = status.alternative;
+  return {
+    name: "Video material source",
+    ok: false,
+    hint: `source "${cfg.video_source}" needs its API key in settings${
+      alt
+        ? ` — or switch to ${SOURCE_LABELS[alt] ?? alt}, which is configured`
+        : " — add a free Pixabay or Coverr key"
+    }`,
+    ...(alt ? { action: { source: alt } } : {}),
+  };
+}
+
+/** Settings-driven validation used for health/preflight badges. */
+export async function configBadges(): Promise<ConfigBadge[]> {
   const cfg = await readEngineConfig();
   const llmEndpoint = await resolveLlmEndpoint();
   return [
@@ -305,16 +373,7 @@ export function sourceKeyField(source: string): string | undefined {
       ok: llmEndpoint !== null,
       hint: `provider "${cfg.llm_provider}" needs API key${cfg.llm_provider === "openai" ? " + model id (e.g. openai/zai/glm-5.3-flash via Vercel gateway)" : ""}`,
     },
-    {
-      name: "Video material source",
-      ok:
-        (cfg.video_source === "pexels" && !!cfg.pexels_api_keys) ||
-        (cfg.video_source === "pixabay" && !!cfg.pixabay_api_keys) ||
-        (cfg.video_source === "coverr" && !!cfg.coverr_api_keys) ||
-        (cfg.video_source === "ofox" && !!cfg.ofox_api_key) ||
-        !["pexels", "pixabay", "coverr", "ofox"].includes(cfg.video_source),
-      hint: `source "${cfg.video_source}" needs its API key in settings`,
-    },
+    videoSourceBadgeFrom(cfg),
     {
       name: "Voiceover (Edge TTS)",
       ok: true,

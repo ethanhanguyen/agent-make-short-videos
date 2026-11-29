@@ -28,6 +28,7 @@ import {
   DISCOVERY_EVIDENCE_MAX_TITLES,
   MAX_PARAGRAPH_OPTION,
   MAX_TERMS_UI,
+  SOURCE_LABELS,
   TARGET_DURATION_MAX_S,
   TARGET_DURATION_MIN_S,
   USER_PROMPT_BUDGET_CHARS,
@@ -50,7 +51,7 @@ import { Alert, describeHelperError } from "@/components/ui";
 
 interface Health {
   engine: { ok: boolean; url: string; model?: string };
-  config: { name: string; ok: boolean; hint: string }[];
+  config: { name: string; ok: boolean; hint: string; action?: { source: string } }[];
 }
 
 const ASPECTS: { value: VideoAspect; label: string }[] = [
@@ -60,10 +61,11 @@ const ASPECTS: { value: VideoAspect; label: string }[] = [
 ];
 
 const SOURCES = [
-  { value: "ofox", label: "OFox AI (generated, paid)" },
-  { value: "pexels", label: "Pexels (stock, free)" },
+  { value: "auto", label: "Auto (best configured source)" },
   { value: "pixabay", label: "Pixabay (stock, free)" },
   { value: "coverr", label: "Coverr (stock, free)" },
+  { value: "ofox", label: "OFox AI (generated, paid)" },
+  { value: "pexels", label: "Pexels (legacy — keys no longer issued)" },
 ];
 
 /** Rough narration duration estimate — language/pause/pace aware. */
@@ -168,7 +170,12 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
   // Script mode: narrative enforces the story-beat structure via the engine's
   // system-prompt replacement; explainer keeps the legacy generic prompt.
   const [scriptMode, setScriptMode] = useState<ScriptMode>("narrative");
-  const [source, setSource] = useState("pexels");
+  // "auto" = server resolves the best keyed stock source per task
+  // (generate route preflight). A concrete value is an explicit pin.
+  const [source, setSource] = useState("auto");
+  // Server-side resolution of "auto" (from the config GET's resolved
+  // video_source) — feeds the live cost estimate until a task resolves again.
+  const [autoResolvedSource, setAutoResolvedSource] = useState("");
   // Set once the user changes the source — blocks the config hydration from
   // overwriting an explicit in-session choice.
   const sourceTouchedRef = useRef(false);
@@ -209,11 +216,17 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
+  const loadHealth = useCallback(async () => {
+    try {
+      const r = await fetch("/api/mpt/health", { cache: "no-store" });
+      setHealth(await r.json());
+    } catch {
+      setHealth({ engine: { ok: false, url: "unreachable" }, config: [] });
+    }
+  }, []);
+
   useEffect(() => {
-    fetch("/api/mpt/health")
-      .then((r) => r.json())
-      .then(setHealth)
-      .catch(() => setHealth({ engine: { ok: false, url: "unreachable" }, config: [] }));
+    loadHealth();
     fetch("/api/mpt/ledger")
       .then((r) => r.json())
       .then((j) => j.pricing && setPricing(j.pricing))
@@ -222,14 +235,42 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
       .then((r) => r.json())
       .then((j) => {
         setSerperOk(Boolean(j?.webui?.serper_api_key));
-        // Hydrate the material source from the engine config so the form's
-        // default can never contradict what's actually keyed up. One-shot:
-        // a user's in-session choice wins over a late config load.
+        // Hydrate the material source so the form can never contradict what's
+        // actually keyed up. An explicitly configured source pins the form;
+        // a resolved (auto) default keeps the form on "auto" so later key
+        // additions are followed. One-shot: an in-session choice wins over a
+        // late config load.
         const cfgSource = j?.config?.video_source;
-        if (cfgSource && !sourceTouchedRef.current) setSource(String(cfgSource));
+        const explicit = Boolean(j?.config?.video_source_explicit);
+        setAutoResolvedSource(cfgSource ? String(cfgSource) : "");
+        if (explicit && cfgSource && !sourceTouchedRef.current) setSource(String(cfgSource));
       })
       .catch(() => setSerperOk(null));
-  }, []);
+  }, [loadHealth]);
+
+  /** One-click fix from the config-gap banner: switch the material source to
+   *  the configured alternative. Immediate effect — the form sends it with
+   *  the next task and task params override engine config, so no engine
+   *  restart is needed (only KEY changes require one). Persistence to
+   *  config.toml is best-effort; a failure is logged, never silent. */
+  const applySourceFix = useCallback(
+    async (next: string) => {
+      sourceTouchedRef.current = true;
+      setSource(next);
+      try {
+        const r = await fetch("/api/mpt/config", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ video_source: next }),
+        });
+        if (!r.ok) console.error("[source-fix] config persist failed:", r.status);
+      } catch (err) {
+        console.error("[source-fix] config persist failed:", err);
+      }
+      await loadHealth();
+    },
+    [loadHealth],
+  );
 
   const refreshTasks = useCallback(async () => {
     try {
@@ -605,7 +646,9 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
       subtitle_position: subtitlePosition,
       font_size: fontSize,
       bgm_volume: bgmVolume,
-      video_source: source,
+      // "auto" omits the field — the server resolves the best keyed source
+      // per task (STOCK_SOURCE_PREFERENCE) and records the decision.
+      ...(source !== "auto" ? { video_source: source } : {}),
       video_clip_duration: clipDuration,
       video_concat_mode: concatMode,
       match_materials_to_script: matchScript,
@@ -674,7 +717,9 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
     const seconds = script ? estimateNarrationSeconds(script, { voiceRate }) : undefined;
     return estimateTaskCost(
       {
-        video_source: source,
+        // "auto" prices with the server-resolved source; unset only when the
+        // config hasn't loaded yet (estimateTaskCost falls back to pexels=free).
+        video_source: source === "auto" ? autoResolvedSource || undefined : source,
         video_clip_duration: clipDuration,
         paragraph_number: paragraphNumber,
         video_count: videoCount,
@@ -685,7 +730,7 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
       pricing,
       health?.engine.model ?? "default",
     );
-  }, [pricing, source, clipDuration, paragraphNumber, videoCount, script, voiceRate, voice, health?.engine.model]);
+  }, [pricing, source, autoResolvedSource, clipDuration, paragraphNumber, videoCount, script, voiceRate, voice, health?.engine.model]);
 
   return (
     <div
@@ -707,6 +752,17 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
             {blocking.map((b) => (
               <div key={b.name}>
                 • <b>{b.name}</b> — {b.hint}{" "}
+                {b.action && (
+                  <>
+                    <button
+                      type="button"
+                      className="underline"
+                      onClick={() => applySourceFix(b.action!.source)}
+                    >
+                      Use {SOURCE_LABELS[b.action.source] ?? b.action.source} instead →
+                    </button>{" "}
+                  </>
+                )}
                 <a href="/settings" className="underline">
                   Fix in Settings →
                 </a>

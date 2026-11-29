@@ -81,7 +81,7 @@ and opens the browser.
 Open **http://localhost:3000/settings** and fill in exactly two things:
 
 1. **LLM provider** — default preset: **Vercel AI Gateway** (`AI_GATEWAY_API_KEY` + model `zai/glm-5.3-flash`), or any OpenAI-compatible provider
-2. **Stock footage key** — free at [pexels.com/api](https://www.pexels.com/api/), [pixabay.com/api/docs](https://pixabay.com/api/docs/) or [coverr.co/developers](https://coverr.co/developers)
+2. **Stock footage key** — free at [pixabay.com/api/docs](https://pixabay.com/api/docs/) or [coverr.co/developers](https://coverr.co/developers) (Pexels is legacy — it no longer issues API keys; existing keys keep working). Leave the source on **Auto** and the best keyed stock source is used per task.
 
 Click **Save**, then **restart `./dev.sh`** (the engine reads config.toml at
 startup only). Everything else — voiceover, subtitles, rendering — is free and local.

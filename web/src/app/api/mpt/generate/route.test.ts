@@ -31,18 +31,20 @@ vi.mock("@/lib/config", async (importOriginal) => ({
     pexels_api_keys: "px-key",
     pixabay_api_keys: "pb-key",
     coverr_api_keys: "cv-key",
+    ofox_api_key: "of-key",
   }),
 }));
 vi.mock("@/lib/footage", () => ({ probeIdeas: vi.fn() }));
 
 import { POST } from "./route";
 import { mpt } from "@/lib/mpt";
-import { sourceKeyStatusFrom } from "@/lib/config";
+import { readEngineConfig, sourceKeyStatusFrom } from "@/lib/config";
 import { probeIdeas } from "@/lib/footage";
 import { logActivity } from "@/lib/activity";
 
 const statusMock = vi.mocked(sourceKeyStatusFrom);
 const probeMock = vi.mocked(probeIdeas);
+const cfgMock = vi.mocked(readEngineConfig);
 
 function req(body: Record<string, unknown>) {
   return new Request("http://x/api/mpt/generate", {
@@ -62,6 +64,7 @@ const BASE_BODY = {
 beforeEach(() => {
   statusMock.mockReset();
   probeMock.mockReset();
+  cfgMock.mockClear();
   vi.mocked(mpt.submitTask).mockClear();
   vi.mocked(logActivity).mockClear();
 });
@@ -110,10 +113,12 @@ describe("generate route material-source preflight", () => {
     expect(mpt.submitTask).not.toHaveBeenCalled();
   });
 
-  it("never runs the stock terms probe for ofox (generation cannot be empty)", async () => {
+  it("skips the terms probe for ofox even with its key configured (generation cannot be empty)", async () => {
     statusMock.mockReturnValue({ ok: true, gated: true, keyPresent: true, alternative: null });
     const res = await POST(req({ ...BASE_BODY, video_source: "ofox" }));
     expect(res.status).toBe(200);
+    // The mock config now includes ofox_api_key — under the old
+    // sourceKeyField-based guard this probe WOULD have run (and failed).
     expect(probeMock).not.toHaveBeenCalled();
     expect(mpt.submitTask).toHaveBeenCalledTimes(1);
   });
@@ -183,7 +188,7 @@ describe("generate route material-source preflight", () => {
     expect(mpt.submitTask).not.toHaveBeenCalled();
   });
 
-  it("rejects a keyless ofox source too (AI generation is gated on its key)", async () => {
+  it("rejects a keyless ofox source (AI generation is gated on its key)", async () => {
     statusMock.mockReturnValue({ ok: false, gated: true, keyPresent: false, alternative: "coverr" });
     const res = await POST(req({ ...BASE_BODY, video_source: "ofox" }));
     const json = (await res.json()) as { error: string };
@@ -209,10 +214,67 @@ describe("generate route material-source preflight", () => {
     expect(mpt.submitTask).toHaveBeenCalledTimes(1);
   });
 
-  it("skips the preflight entirely when no source was sent", async () => {
-    statusMock.mockReturnValue({ ok: false, gated: true, keyPresent: false, alternative: null });
-    const res = await POST(req({ video_subject: "s" }));
+  it("auto-resolves a missing source to the highest-preference keyed stock source", async () => {
+    // Mock cfg keys pixabay+coverr+pexels → preference order picks pixabay.
+    statusMock.mockReturnValue({ ok: true, gated: true, keyPresent: true, alternative: null });
+    probeMock.mockResolvedValue({
+      probes: new Map([["nail polish", { state: "ok", clips: 9, term: "nail polish" }]]),
+      failures: [],
+    });
+    const res = await POST(req({ ...BASE_BODY, video_source: undefined }));
     expect(res.status).toBe(200);
-    expect(statusMock).not.toHaveBeenCalled();
+    expect(statusMock).toHaveBeenCalledWith(expect.anything(), "pixabay");
+    expect(mpt.submitTask).toHaveBeenCalledWith(
+      expect.objectContaining({ video_source: "pixabay" }),
+    );
+    // The resolution decision is logged, never silent.
+    expect(vi.mocked(logActivity)).toHaveBeenCalledWith(
+      expect.objectContaining({
+        ok: true,
+        meta: expect.objectContaining({ preflight: "source_resolve", resolved: "pixabay" }),
+      }),
+    );
+  });
+
+  it("auto-resolves with no keys at all → fast 400 naming the free-key fix", async () => {
+    cfgMock.mockResolvedValueOnce({
+      video_source: "",
+      pexels_api_keys: "",
+      pixabay_api_keys: "",
+      coverr_api_keys: "",
+      ofox_api_key: "",
+    } as never);
+    statusMock.mockReturnValue({ ok: false, gated: true, keyPresent: false, alternative: null });
+    const res = await POST(req({ ...BASE_BODY, video_source: undefined }));
+    expect(res.status).toBe(400);
+    const json = (await res.json()) as { error: string };
+    expect(json.error).toContain("No stock-footage API key is configured");
+    expect(json.error).toContain("Pixabay or Coverr");
+    expect(mpt.submitTask).not.toHaveBeenCalled();
+  });
+
+  it("preflight runs for a resolved auto source when terms are empty on it", async () => {
+    cfgMock.mockResolvedValueOnce({
+      video_source: "",
+      pexels_api_keys: "",
+      pixabay_api_keys: "pb-key",
+      coverr_api_keys: "",
+      ofox_api_key: "",
+    } as never);
+    statusMock.mockReturnValue({ ok: true, gated: true, keyPresent: true, alternative: "pexels" });
+    probeMock.mockResolvedValue({
+      probes: new Map([
+        ["nail polish", { state: "empty", clips: 0, term: "nail polish" }],
+        ["manicure", { state: "empty", clips: 0, term: "manicure" }],
+      ]),
+      failures: [],
+    });
+    const res = await POST(req({ ...BASE_BODY, video_source: undefined }));
+    expect(res.status).toBe(400);
+    const json = (await res.json()) as { error: string };
+    expect(json.error).toContain("0 vertical clips found on Pixabay");
+    expect(probeMock).toHaveBeenCalledWith(
+      ["nail polish", "manicure"], "pixabay", "pb-key", "9:16",
+    );
   });
 });

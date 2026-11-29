@@ -259,16 +259,16 @@ export default function SettingsPage() {
             value={c.video_source}
             onChange={(v) => update((d) => { d.config.video_source = v; })}
             options={[
-              { value: "ofox", label: "OFox AI (generated, paid)" },
-              { value: "pexels", label: "Pexels" },
               { value: "pixabay", label: "Pixabay" },
               { value: "coverr", label: "Coverr" },
+              { value: "pexels", label: "Pexels (legacy — keys no longer issued)" },
+              { value: "ofox", label: "OFox AI (generated, paid)" },
             ]}
           />
         </div>
         {(
           [
-            ["pexels_api_keys", "Pexels API keys", "key1, key2 (comma = rotation)"],
+            ["pexels_api_keys", "Pexels API keys (legacy)", "legacy — Pexels no longer issues keys; prefer Pixabay/Coverr"],
             ["pixabay_api_keys", "Pixabay API keys", "key1, key2"],
             ["coverr_api_keys", "Coverr API keys", "key1, key2"],
           ] as const
