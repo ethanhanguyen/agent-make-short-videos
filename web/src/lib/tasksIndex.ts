@@ -26,6 +26,15 @@ export interface TaskIndexEntry {
   terms?: string[];
   voice?: string;
   language?: string;
+  /** Background-music provenance for the upload-declaration checklist:
+   *  generated music (elevenlabs/sonilo) is safe to monetize; local files
+   *  need a license check before upload. */
+  bgm?: string;
+  /** Safety trail at submit time (re-scanned server-side — the client's
+   *  copy can be stale after edits). Counts, not the full findings: the
+   *  actionable text lives in the activity log. */
+  safety_style?: number;
+  safety_policy?: string[];
   ts: number;
 }
 

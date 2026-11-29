@@ -44,6 +44,8 @@ import {
   VARIANT_HINTS,
 } from "@/lib/scriptPrompts";
 import { checkNarrativeScript, countParagraphs } from "@/lib/scriptCheck";
+import { scanScriptSafety, type SafetyScan } from "@/lib/scriptSafety";
+import type { ScriptAudit } from "@/lib/audit";
 import { DiscoverPanel } from "@/components/DiscoverPanel";
 import type { ScoredIdea } from "@/lib/discovery";
 import type { GenerateTaskRequest, VideoAspect } from "@/lib/mpt";
@@ -192,6 +194,13 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
   const [matchScript, setMatchScript] = useState(DEFAULT_MATCH_MATERIALS_TO_SCRIPT);
   // Optional live-web grounding for the script (one Serper query per run).
   const [groundContext, setGroundContext] = useState(false);
+  // Monetization-safety state from the last script generation: the tier-2
+  // LLM audit verdict, fact-lint warnings (grounding consistency) and the
+  // number of research sources behind the script. The deterministic scan
+  // itself is recomputed live on every edit — never stale.
+  const [audit, setAudit] = useState<ScriptAudit | null>(null);
+  const [factWarnings, setFactWarnings] = useState<string[]>([]);
+  const [groundingSourceCount, setGroundingSourceCount] = useState(0);
   // Why-now context from the applied discovery idea, carried into the script.
   // The field holds the chosen subject; the applied idea's keyword anchors
   // footage terms and its evidence shows in the context card. Detached only
@@ -447,6 +456,9 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
       } else {
         setScript(json.script);
         setScriptStatus("ready");
+        setAudit(json.audit ?? null);
+        setFactWarnings(json.factWarnings ?? []);
+        setGroundingSourceCount(json.sources?.length ?? 0);
       }
     } catch (err) {
       setScriptError(err instanceof Error ? err.message : "network error");
@@ -659,6 +671,11 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
     setActiveVariant("custom");
     setScriptStatus("ready");
     setTermsStatus(v.terms.length ? "ready" : "none");
+    // Variant scripts carry no per-variant audit/fact trail — clear the
+    // generation-scoped safety state so the panel never shows stale verdicts.
+    setAudit(null);
+    setFactWarnings([]);
+    setGroundingSourceCount(0);
   };
 
   const commitTermEdit = (index: number) => {
@@ -679,6 +696,16 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
 
   const submit = async () => {
     if (!topic.trim()) return;
+    // Client-side safety pre-check for instant feedback — the server
+    // re-scans and enforces this anyway (400), but a blocked render after
+    // the cost estimate is the worse failure order.
+    const policyHits = scanScriptSafety(script).policy;
+    if (policyHits.length > 0) {
+      setSubmitError(
+        `Fix the policy problems in your script first: ${policyHits.map((f) => f.message).join(" ")}`,
+      );
+      return;
+    }
     setSubmitting(true);
     setSubmitError(null);
     const body: GenerateTaskRequest = {
@@ -757,6 +784,14 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
         ? checkNarrativeScript({ script, requestedParagraphs: paragraphNumber, voiceRate })
         : [],
     [script, scriptMode, paragraphNumber, voiceRate],
+  );
+
+  // Live monetization-safety scan — recomputed on every edit, so the panel
+  // always reflects the text that will actually be submitted. Policy hits
+  // block the render (server re-checks and enforces); style hits warn.
+  const safetyScan: SafetyScan = useMemo(
+    () => (script.trim() ? scanScriptSafety(script) : { style: [], policy: [] }),
+    [script],
   );
 
   // Live pre-flight cost estimate (only meaningful when pricing is loaded)
@@ -1116,6 +1151,52 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
               <ul className="list-disc pl-4">
                 {scriptIssues.map((issue, i) => (
                   <li key={i}>{issue}</li>
+                ))}
+              </ul>
+            </Alert>
+          )}
+          {safetyScan.policy.length > 0 && (
+            <Alert tone="error" className="mt-2">
+              <div className="mb-1 font-medium">
+                Monetization risk — this script cannot be rendered until fixed:
+              </div>
+              <ul className="list-disc pl-4">
+                {safetyScan.policy.map((f, i) => (
+                  <li key={i}>{f.message}</li>
+                ))}
+              </ul>
+            </Alert>
+          )}
+          {safetyScan.style.length > 0 && (
+            <Alert tone="warn" className="mt-2">
+              <div className="mb-1 font-medium">AI-writing tells (inauthentic-content risk):</div>
+              <ul className="list-disc pl-4">
+                {safetyScan.style.map((f, i) => (
+                  <li key={i}>{f.message}</li>
+                ))}
+              </ul>
+            </Alert>
+          )}
+          {factWarnings.length > 0 && (
+            <Alert tone="warn" className="mt-2">
+              <div className="mb-1 font-medium">Facts your research sources don't support:</div>
+              <ul className="list-disc pl-4">
+                {factWarnings.map((w, i) => (
+                  <li key={i}>{w}</li>
+                ))}
+              </ul>
+            </Alert>
+          )}
+          {audit && audit.findings.length > 0 && (
+            <Alert tone="warn" className="mt-2">
+              <div className="mb-1 font-medium">
+                Policy audit (at generation{groundingSourceCount > 0 ? `, ${groundingSourceCount} research sources` : ""}):
+              </div>
+              <ul className="list-disc pl-4">
+                {audit.findings.map((f, i) => (
+                  <li key={i}>
+                    <b>{f.category}</b>: {f.note}
+                  </li>
                 ))}
               </ul>
             </Alert>

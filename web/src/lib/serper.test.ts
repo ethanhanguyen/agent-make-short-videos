@@ -205,6 +205,18 @@ describe("researchContext", () => {
     expect(ctx?.asOf).toBeTruthy();
   });
 
+  it("returns the source list (title + link) for the provenance trail", async () => {
+    vi.stubGlobal("fetch", serperFetch());
+    const { researchContext } = await import("./serper");
+    const ctx = await researchContext("deepseek v4");
+    expect(ctx?.sources).toBeDefined();
+    expect(ctx!.sources.length).toBeGreaterThan(0);
+    for (const s of ctx!.sources) {
+      expect(s.title).toBeTruthy();
+      expect(s.link).toMatch(/^https?:\/\//);
+    }
+  });
+
   it("returns null (graceful, no throw) when the search fails", async () => {
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("down")));
     const { researchContext } = await import("./serper");

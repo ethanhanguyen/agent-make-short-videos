@@ -2,16 +2,22 @@ import { NextRequest, NextResponse } from "next/server";
 import { mpt } from "@/lib/mpt";
 import { researchContext } from "@/lib/serper";
 import { logActivity } from "@/lib/activity";
+import { readWebUiSettings } from "@/lib/config";
 import {
+  BANNED_STYLE_RULE,
   HUMAN_DELIVERY_RULES,
   NARRATIVE_SYSTEM_PROMPT,
+  SAFETY_FRAMING_RULES,
   VARIANT_HINTS,
   type ScriptMode,
 } from "@/lib/scriptPrompts";
+import { composePersonaBlock } from "@/lib/persona";
 import {
   checkNarrativeScript,
   insertParagraphPauses,
 } from "@/lib/scriptCheck";
+import { factLint, scanScriptSafety } from "@/lib/scriptSafety";
+import { auditScript } from "@/lib/audit";
 import { USER_PROMPT_BUDGET_CHARS, VARIANT_HINT_MAX_CHARS, CONTEXT_HINT_MAX_CHARS, ENGINE_MAX_SCRIPT_PROMPT_CHARS, GROUNDING_BLOCK_MAX_CHARS, PROMPT_BLOCK_SEPARATOR } from "@/lib/constants";
 
 export const dynamic = "force-dynamic";
@@ -37,17 +43,32 @@ export async function POST(req: NextRequest) {
     // explainer path. Never both.
 
     // Optional live-web grounding (Serper). Graceful: no key / transient
-    // failure → LLM-only script, logged but never fatal.
+    // failure → LLM-only script, logged but never fatal. Sources are kept
+    // for the provenance trail (returned to the client and logged).
     const groundContext = body.ground_context === true;
     let grounded = false;
     let groundingBlock = "";
+    let groundingSources: { title: string; link: string }[] = [];
     if (groundContext) {
       const ctx = await researchContext(subject);
       if (ctx) {
         grounded = true;
         groundingBlock = ctx.block.slice(0, GROUNDING_BLOCK_MAX_CHARS);
+        groundingSources = ctx.sources;
       }
     }
+
+    // Channel persona (Settings): user-authored voice + standing takes,
+    // injected system-side for narrative mode. Never dropped, never clamped
+    // away silently — composeSystemPrompt hard-guards the engine cap.
+    const persona = String(body.persona ?? (await readWebUiSettings()).persona ?? "");
+    const personaBlock = composePersonaBlock(persona);
+    const systemPrompt =
+      mode === "narrative"
+        ? personaBlock
+          ? `${NARRATIVE_SYSTEM_PROMPT}\n\n${personaBlock}`
+          : NARRATIVE_SYSTEM_PROMPT
+        : "";
 
     // Discovery carry-through: the angle/heat that justified this topic should
     // inform the script, not be dropped when the idea was applied.
@@ -61,11 +82,20 @@ export async function POST(req: NextRequest) {
     // server-side warning. We compose the blocks ourselves, so we decide what
     // gets cut: drop from the lowest priority (variant → why-now → grounding)
     // until the joined prompt fits, hard-clamp as a last resort, and log the
-    // drop. Display order is fixed: user → delivery (explainer) → grounding →
-    // why-now → variant.
+    // drop. Never-droppable contracts sit FIRST so a hard clamp eats the
+    // user's free-text tail, never the safety/persona contracts.
+    // Narrative mode carries persona + safety inside the system prompt;
+    // explainer (engine default system prompt) needs them as user blocks.
+    const neverDroppable = mode === "explainer"
+      ? [
+          { id: "persona", text: personaBlock },
+          { id: "safety", text: `${SAFETY_FRAMING_RULES} ${BANNED_STYLE_RULE}` },
+          { id: "delivery", text: HUMAN_DELIVERY_RULES },
+        ]
+      : [];
     const orderedBlocks: { id: string; text: string }[] = [
+      ...neverDroppable,
       { id: "user", text: userPrompt.slice(0, USER_PROMPT_BUDGET_CHARS) },
-      ...(mode === "explainer" ? [{ id: "delivery", text: HUMAN_DELIVERY_RULES }] : []),
       { id: "grounding", text: groundingBlock },
       { id: "context", text: whyNowBlock },
       { id: "variant", text: variant?.hint.slice(0, VARIANT_HINT_MAX_CHARS) ?? "" },
@@ -100,7 +130,7 @@ export async function POST(req: NextRequest) {
       // Narrative mode replaces the engine's generic explainer system prompt
       // wholesale (llm.py:908). Delivery rules live inside the narrative
       // prompt already, so they are not duplicated at the user level there.
-      ...(mode === "narrative" ? { custom_system_prompt: NARRATIVE_SYSTEM_PROMPT } : {}),
+      ...(mode === "narrative" && systemPrompt ? { custom_system_prompt: systemPrompt } : {}),
     });
     let script = r.data?.video_script ?? r.data?.response ?? "";
     // Deterministic breath pauses: the engine's format_response strips ALL
@@ -118,6 +148,24 @@ export async function POST(req: NextRequest) {
             voiceRate: Number(body.voice_rate) || undefined,
           })
         : [];
+    // Monetization-safety tier 1: deterministic scan (policy hits block the
+    // render later, in the generate route; style hits warn). Language note:
+    // the tell-lexicon and density rules only fire on Latin-script text, so
+    // non-English scripts are scanned by the policy patterns alone.
+    const safety = scanScriptSafety(script);
+    // Fact lint (grounding consistency): when the script was grounded, every
+    // number/year/proper-noun must trace back to the research pack — an
+    // unmatched claim is the exact spot the LLM invented a specific.
+    const factWarnings = grounded
+      ? factLint(script, groundingBlock)
+      : [];
+    // Tier-2 LLM audit, only when tier 1 found no policy hit (a script that
+    // already fails deterministically doesn't earn a second opinion). Never
+    // fatal: auditScript returns null on any failure.
+    const audit =
+      body.audit !== false && safety.policy.length === 0 && script.trim()
+        ? await auditScript(script, subject)
+        : null;
     await logActivity({
       kind: "script",
       input: subject.slice(0, 120),
@@ -137,9 +185,25 @@ export async function POST(req: NextRequest) {
           : {}),
         issues: issues.length,
         ...(variant ? { variant: variant.id } : {}),
+        // Safety trail: deterministic scan + audit outcome, for the activity
+        // log and (via the client) the pre-render panel.
+        style_hits: safety.style.map((f) => f.rule).join(","),
+        policy_hits: safety.policy.map((f) => f.rule).join(","),
+        fact_warnings: factWarnings.length,
+        audit_verdict: audit?.verdict ?? "skipped",
       },
     });
-    return NextResponse.json({ script, issues, mode, variant: variant?.id ?? null });
+    return NextResponse.json({
+      script,
+      issues,
+      mode,
+      variant: variant?.id ?? null,
+      safety,
+      factWarnings,
+      audit,
+      grounded,
+      sources: groundingSources,
+    });
   } catch (err) {
     const message = err instanceof Error ? err.message : "engine request failed";
     await logActivity({ kind: "script", input: subject.slice(0, 120), ok: false, ms: Date.now() - started, error: message });

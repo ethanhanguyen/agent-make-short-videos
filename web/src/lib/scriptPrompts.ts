@@ -13,6 +13,28 @@ import { ENGINE_MAX_SYSTEM_PROMPT_CHARS } from "./constants";
 export const HUMAN_DELIVERY_RULES =
   "Write for the ear, not the eye: use contractions, short spoken sentences and a conversational rhythm; address the viewer directly; never use lists or headings; end sentences with punctuation so the voice breathes naturally.";
 
+/**
+ * Monetization-safety contract, living in the SYSTEM prompt (never the user
+ * block — the user block has a budget with block-dropping, and a safety
+ * contract must never be droppable). Mirrors the policy gates the scanner
+ * (scriptSafety.ts) enforces downstream: what the model is told not to write,
+ * the scanner catches if it does anyway.
+ */
+export const SAFETY_FRAMING_RULES = [
+  "Health: never state that anything cures, treats or reverses a condition — frame health topics as history, stories or what people believed.",
+  "Safety: never give step-by-step instructions for anything that could hurt someone — tell the story of what happened, not how to do it.",
+  "Legal: use “alleged” for anything unproven, rely on public sources only, and keep opinions clearly framed as opinions.",
+  "The first sentence must confirm the promise the video's title makes — the hook and the packaging must agree.",
+].join(" ");
+
+/**
+ * Banned AI-tell lexicon, stated in the prompt so the model avoids the
+ * texture YouTube's "inauthentic content" reviewers read as machine-written
+ * (scriptSafety.ts scans the output for exactly these as the backstop).
+ */
+export const BANNED_STYLE_RULE =
+  "Banned words and patterns: delve, tapestry, testament, bustling, seamlessly, game-changer, elevate, unlock, furthermore, moreover, “in today's world”, “it's important to note”, and the “it's not X, it's Y” sentence shape; never use em dashes.";
+
 /** Narrative system prompt: enforces the short-form story structure instead of
  *  the engine's generic explainer default (app/services/llm.py:56-71).
  *  Constraint rules 2–8 below mirror the engine default so output stays
@@ -39,6 +61,11 @@ If fewer paragraphs are requested than beats, merge the middle beats; if more ar
 3. Keep the viewer asking "what happens next?" — end paragraphs on movement or open questions, not summaries.
 4. Prefer simple, punchy sentences; one idea per sentence.
 5. ${HUMAN_DELIVERY_RULES}
+
+## Safety and authenticity (mandatory):
+1. ${SAFETY_FRAMING_RULES}
+2. ${BANNED_STYLE_RULE}
+3. Ground the story in real specifics — names, dates and numbers — and carry exactly one clearly-owned opinion somewhere in the script.
 
 ## Constraints:
 1. the script is returned as a plain string with the requested number of paragraphs, separated by blank lines.

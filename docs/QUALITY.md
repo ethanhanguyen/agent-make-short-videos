@@ -17,6 +17,18 @@ Ranked by impact. The script and the footage matter ~10× more than render setti
   `punchy hooks, short sentences, second person, no filler, one idea per sentence`.
 - **Cost routing**: fast models (glm-5.3-flash) are ideal for terms/ideation; if your gateway offers a stronger model, use it for the script step — that's where quality is decided.
 
+## 1b. Monetization safety (the "inauthentic content" guard)
+
+YouTube demonetizes or removes channels for what the video *looks like* and *claims*, not the topic. The pipeline now guards both, in layers:
+
+- **Channel persona** (Settings → Channel persona): your voice + standing takes, authored once, injected into every script. One owned opinion per script is the anti-template signal — never let the LLM invent "your" opinion.
+- **Prompt-level rules** (system layer, never droppable): banned AI-tell lexicon (delve, tapestry, "it's not X, it's Y", em dashes…), health claims framed as history/belief only, no step-by-step harm instructions, "alleged" on unproven claims.
+- **Deterministic scanner** (`src/lib/scriptSafety.ts`): runs on every generation, every edit (live, client-side) and every submit (server hard gate). Style hits warn; *policy* hits (medical cures, dangerous mixes, weapons how-tos) **block the render** with the fix named. Story framing ("doctors tried to cure her") is deliberately not flagged.
+- **Fact lint**: with research grounding on, every year/number/proper noun in the script must appear in the research pack — an unmatched claim is exactly where the model invented a specific. Warnings name the spot.
+- **LLM policy audit**: one soft-verdict pass (ok/warn + categorized findings) when the deterministic scan is clean. Advisory only.
+- **Title ↔ hook check**: generated titles are linted against the script's hook — a title the video doesn't deliver is a "deceptive practices" strike. Warnings appear next to the metadata.
+- **Upload checklist** (task card): synthetic-content disclosure (TTS voice = yes), footage/music provenance reminders. AI-generated BGM is safe to monetize; local `resource/songs` tracks are not license-verified — prefer generated music.
+
 ## 2. Footage that matches the words
 
 - **"Match visuals to script order"** (on by default) → the engine generates terms in narration

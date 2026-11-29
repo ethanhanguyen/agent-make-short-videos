@@ -1,8 +1,9 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Badge, Button, Label, Select, Spinner, TextInput } from "@/components/ui";
+import { Badge, Button, Label, Select, Spinner, TextArea, TextInput } from "@/components/ui";
 import type { EngineConfigView } from "@/lib/config";
+import { PERSONA_MAX_CHARS } from "@/lib/persona";
 import {
   findOfoxPreset,
   ofoxPresetIdFromConfig,
@@ -12,7 +13,7 @@ import {
 
 interface ConfigResponse {
   config: EngineConfigView;
-  webui: { serper_api_key: string };
+  webui: { serper_api_key: string; persona?: string };
 }
 
 interface Health {
@@ -96,6 +97,9 @@ export default function SettingsPage() {
   // OFox model preset (client-side state): hydrated from the live config,
   // saved as one atomic {model, bounds, resolution} patch.
   const [ofoxPreset, setOfoxPreset] = useState<string>(OFOX_MODEL_PRESETS[0].id);
+  // Channel persona (script-safety W1): user-authored voice + standing takes,
+  // injected into every script generation. Local draft until Save.
+  const [persona, setPersona] = useState("");
 
   useEffect(() => {
     Promise.all([
@@ -106,6 +110,7 @@ export default function SettingsPage() {
           else {
             setData(cfg);
             setOfoxPreset(ofoxPresetIdFromConfig(cfg.config?.ofox_text_to_video_model));
+            setPersona(cfg.webui?.persona ?? "");
           }
         }),
       fetch("/api/mpt/health")
@@ -159,6 +164,7 @@ export default function SettingsPage() {
           ofox_api_key: c.ofox_api_key,
           ...ofoxPresetPatch(findOfoxPreset(ofoxPreset)),
           serper_api_key: data.webui.serper_api_key,
+          persona,
         }),
       });
       const json = await r.json();
@@ -479,6 +485,29 @@ export default function SettingsPage() {
               update((d) => { d.webui.serper_api_key = e.target.value; })
             }
           />
+        </div>
+      </section>
+
+      {/* Channel persona (monetization safety) */}
+      <section className="space-y-3 rounded-xl border border-border bg-surface p-4">
+        <div>
+          <h2 className="text-[14px] font-semibold">Channel persona</h2>
+          <p className="mt-0.5 text-[12px] text-muted">
+            How you talk and what you believe — every script is written in this
+            voice, with at least one of your opinions stated. This is what makes
+            a channel read as human rather than mass-produced, which is exactly
+            what YouTube's "inauthentic content" review looks for.
+          </p>
+        </div>
+        <TextArea
+          rows={4}
+          maxLength={PERSONA_MAX_CHARS}
+          placeholder={`e.g. Deadpan, dry humor, short sentences. Standing takes: hype culture is a scam; cheap tools beat expensive ones. Signature: I always end on an uncomfortable question.`}
+          value={persona}
+          onChange={(e) => setPersona(e.target.value)}
+        />
+        <div className="text-[11px] text-muted">
+          {persona.length}/{PERSONA_MAX_CHARS} characters · empty = feature off
         </div>
       </section>
 

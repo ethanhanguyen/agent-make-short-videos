@@ -11,6 +11,17 @@ import { WARNING_LABELS } from "@/lib/constants";
 import { describeTaskError } from "@/lib/taskErrors";
 import { Badge, Button, Spinner } from "./ui";
 
+/** Upload-declaration checklist (W8): the declaration YouTube holds creators
+ *  to, derived from what this pipeline actually produces. TTS narration and
+ *  licensed stock footage are known facts of this pipeline; music provenance
+ *  depends on the bgm the task used, so that line stays conditional. */
+const UPLOAD_CHECKLIST = [
+  "Voice is AI narration — tick “Altered or synthetic content” when uploading.",
+  "Footage is licensed stock from your selected source — if you swapped clips in, check their license.",
+  "Music: AI-generated BGM is safe to monetize; a local track needs its license verified.",
+  "Keep the title and thumbnail consistent with what the video actually delivers (see title check above).",
+];
+
 type Phase = "running" | "done" | "failed" | "lost";
 
 /** Task lifecycle phase — exported so the page can derive layout state
@@ -52,6 +63,9 @@ export function TaskCard({
   const [activeVideo, setActiveVideo] = useState(0);
   const [social, setSocial] = useState<Record<string, string | string[]> | null>(null);
   const [socialLoading, setSocialLoading] = useState(false);
+  /** Title↔hook consistency warnings from the social route (deceptive-
+   *  practices guard). Empty until metadata is generated. */
+  const [socialWarnings, setSocialWarnings] = useState<string[]>([]);
 
   const loadSocial = async () => {
     if (!task?.script) return;
@@ -63,7 +77,10 @@ export function TaskCard({
         body: JSON.stringify({ video_subject: subject, video_script: task.script }),
       });
       const json = await r.json();
-      if (json?.data) setSocial(json.data);
+      if (json?.data) {
+        setSocial(json.data);
+        setSocialWarnings(json.warnings ?? []);
+      }
     } finally {
       setSocialLoading(false);
     }
@@ -316,8 +333,27 @@ export function TaskCard({
                   </div>
                 </div>
               ))}
+              {socialWarnings.length > 0 && (
+                <div className="mt-1 rounded-md border border-warn/25 bg-warn/5 px-2 py-1.5 text-[11px] text-warn/90">
+                  {socialWarnings.map((w, i) => (
+                    <div key={i}>• {w}</div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
+          {/* Upload declaration checklist — every item is a YouTube policy
+              surface this pipeline touches. Always visible once rendered. */}
+          <details className="mt-3 rounded-lg border border-border bg-surface2 px-3 py-2">
+            <summary className="cursor-pointer text-[12px] font-medium text-muted">
+              Before you upload — declaration checklist
+            </summary>
+            <ul className="mt-2 list-disc space-y-1 pl-4 text-[11px] leading-relaxed text-muted">
+              {UPLOAD_CHECKLIST.map((item, i) => (
+                <li key={i}>{item}</li>
+              ))}
+            </ul>
+          </details>
         </div>
       )}
       {phase === "running" && <Spinner className="mx-4 mb-4 text-accent" />}

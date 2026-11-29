@@ -26,11 +26,15 @@ export async function PUT(req: NextRequest) {
   try {
     const patch = (await req.json()) as EngineConfigPatch & {
       serper_api_key?: string;
+      persona?: string;
     };
-    const { serper_api_key, ...enginePatch } = patch;
+    const { serper_api_key, persona, ...enginePatch } = patch;
     await writeEngineConfig(enginePatch);
-    if (serper_api_key !== undefined) {
-      await writeWebUiSettings({ serper_api_key });
+    const webuiPatch: Record<string, string> = {};
+    if (serper_api_key !== undefined) webuiPatch.serper_api_key = serper_api_key;
+    if (persona !== undefined) webuiPatch.persona = persona;
+    if (Object.keys(webuiPatch).length > 0) {
+      await writeWebUiSettings(webuiPatch);
     }
     return NextResponse.json({ ok: true, note: "restart the engine to apply config.toml changes" });
   } catch (err) {

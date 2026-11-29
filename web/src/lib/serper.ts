@@ -264,17 +264,24 @@ export async function discover(niche: string): Promise<DiscoveryRun> {
 /**
  * Research grounding for script generation: snippets + PAA questions as
  * prompt context so scripts reference current facts and real questions.
+ * Sources are returned separately (title+link) so they can be persisted with
+ * the task — the provenance trail a monetization review may ask for.
  */
+export interface ResearchContextResult {
+  block: string;
+  asOf: string;
+  sources: { title: string; link: string }[];
+}
+
 export async function researchContext(
   topic: string,
-): Promise<{ block: string; asOf: string } | null> {
+): Promise<ResearchContextResult | null> {
   try {
     const r = await search(topic, { num: 8 });
+    const kept = r.organic.slice(0, 8);
     const lines = [
       "CURRENT WEB CONTEXT (verify facts, use what is relevant, ignore the rest):",
-      ...r.organic
-        .slice(0, 8)
-        .map((x) => `- ${x.title}: ${x.snippet}`),
+      ...kept.map((x) => `- ${x.title}: ${x.snippet}`),
       ...(r.peopleAlsoAsk.length
         ? [
             "QUESTIONS PEOPLE ASK:",
@@ -282,7 +289,11 @@ export async function researchContext(
           ]
         : []),
     ].join("\n");
-    return { block: lines, asOf: new Date().toISOString() };
+    return {
+      block: lines,
+      asOf: new Date().toISOString(),
+      sources: kept.map((x) => ({ title: x.title, link: x.link })),
+    };
   } catch {
     return null; // graceful: no Serper key or transient failure → LLM-only
   }

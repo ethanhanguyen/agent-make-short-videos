@@ -155,8 +155,7 @@ describe("generate route material-source preflight", () => {
     expect(probeMock).not.toHaveBeenCalled();
   });
 
-  it("rejects a missing subject before any other work", async () => {
-    const res = await POST(req({ video_source: "pexels" }));
+  it("rejects a missing subject before any other work", async () => {    const res = await POST(req({ video_source: "pexels" }));
     expect(res.status).toBe(400);
     expect(statusMock).not.toHaveBeenCalled();
   });
@@ -276,5 +275,66 @@ describe("generate route material-source preflight", () => {
     expect(probeMock).toHaveBeenCalledWith(
       ["nail polish", "manicure"], "pixabay", "pb-key", "9:16",
     );
+  });
+});
+
+describe("generate route safety hard gate", () => {
+  const okStatus = { ok: true, gated: true, keyPresent: true, alternative: null };
+
+  beforeEach(() => {
+    statusMock.mockReturnValue(okStatus as never);
+    probeMock.mockResolvedValue({
+      probes: new Map([
+        ["nail polish", { state: "ok", clips: 4, term: "nail polish" }],
+        ["manicure", { state: "ok", clips: 4, term: "manicure" }],
+      ]),
+      failures: [],
+    });
+  });
+
+  it("BLOCKS a policy-violating script with 400 before the engine sees it", async () => {
+    const res = await POST(req({
+      ...BASE_BODY,
+      video_script: "And this two dollar spice cures diabetes in seven days.",
+    }));
+    expect(res.status).toBe(400);
+    const json = (await res.json()) as { error: string; policy: { rule: string }[] };
+    expect(json.error).toContain("monetization-safety check");
+    expect(json.error).toContain("Reframe as history or belief");
+    expect(json.policy[0].rule).toBe("medical-cure-claim");
+    expect(mpt.submitTask).not.toHaveBeenCalled();
+    expect(vi.mocked(logActivity)).toHaveBeenCalledWith(
+      expect.objectContaining({
+        ok: false,
+        meta: expect.objectContaining({ preflight: "safety", policy: "medical-cure-claim" }),
+      }),
+    );
+  });
+
+  it("submits a clean script and records the safety count + bgm provenance", async () => {
+    const res = await POST(req({
+      ...BASE_BODY,
+      video_script: "The old mill by the river had stood for two hundred years.\n\nOne morning in 1912, everything changed.\n\n[pause: 0.6s]",
+      bgm_type: "elevenlabs",
+    }));
+    expect(res.status).toBe(200);
+    expect(mpt.submitTask).toHaveBeenCalledTimes(1);
+    const entry = vi.mocked(
+      (await import("@/lib/tasksIndex")).recordTask,
+    ).mock.calls[0][0] as Record<string, unknown>;
+    expect(entry.bgm).toBe("elevenlabs");
+    expect(entry.safety_style).toBeUndefined(); // clean script → no style hits recorded
+  });
+
+  it("records style hits (advisory) without blocking", async () => {
+    const res = await POST(req({
+      ...BASE_BODY,
+      video_script: "We delve into the story of the old mill in 1912.\n\nIt changed everything that year.\n\n[pause: 0.6s]",
+    }));
+    expect(res.status).toBe(200);
+    const entry = vi.mocked(
+      (await import("@/lib/tasksIndex")).recordTask,
+    ).mock.calls[0][0] as Record<string, unknown>;
+    expect(entry.safety_style).toBe(1);
   });
 });

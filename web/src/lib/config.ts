@@ -213,14 +213,17 @@ export async function writeEngineConfig(patch: EngineConfigPatch): Promise<void>
 /** webui.json: settings only our routes consume (MPT ignores this file). */
 export interface WebUiSettings {
   serper_api_key: string;
+  /** Channel persona (scriptSafety W1) — user-authored voice + standing
+   * takes injected into every script generation. Empty = feature off. */
+  persona?: string;
 }
 
 export async function readWebUiSettings(): Promise<WebUiSettings> {
   try {
     const raw = await readFile(webuiJsonPath, "utf8");
-    return JSON.parse(raw) as WebUiSettings;
+    return { persona: "", ...((JSON.parse(raw) as WebUiSettings) ?? {}) };
   } catch {
-    return { serper_api_key: "" };
+    return { serper_api_key: "", persona: "" };
   }
 }
 

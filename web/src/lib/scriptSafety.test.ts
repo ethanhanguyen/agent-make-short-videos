@@ -1,0 +1,187 @@
+import { describe, expect, it } from "vitest";
+import {
+  extractClaims,
+  factLint,
+  lintTitleHook,
+  scanScriptSafety,
+} from "./scriptSafety";
+
+describe("scanScriptSafety — style findings", () => {
+  it("flags each banned AI-tell word with a fix", () => {
+    const scan = scanScriptSafety(
+      "We delve into the tapestry of the city, a testament to its bustling energy.",
+    );
+    const rules = scan.style.map((f) => f.rule);
+    expect(rules).toContain("delve");
+    expect(rules).toContain("tapestry");
+    expect(rules).toContain("testament");
+    expect(rules).toContain("bustling");
+    // every finding names the fix, never just the problem
+    for (const f of scan.style) expect(f.message.length).toBeGreaterThan(20);
+  });
+
+  it("flags the it's-not-X-it's-Y template", () => {
+    const scan = scanScriptSafety(
+      "It's not about the money, it's about the principle.",
+    );
+    expect(scan.style.map((f) => f.rule)).toContain("contrast-template");
+    expect(scan.policy).toHaveLength(0);
+  });
+
+  it("does not flag the template in plain speech", () => {
+    expect(scanScriptSafety("The money was never the point.").style).toHaveLength(0);
+  });
+
+  it("flags em-dash density at 3+ but tolerates one", () => {
+    expect(scanScriptSafety("one — dash only").style).toHaveLength(0);
+    const scan = scanScriptSafety("a — b — c — d");
+    expect(scan.style.map((f) => f.rule)).toContain("em-dash-density");
+  });
+
+  it("uses word boundaries — no false hit on 'delivery' for 'delve'", () => {
+    expect(scanScriptSafety("This delivery arrived on time.")).toEqual({
+      style: [],
+      policy: [],
+    });
+  });
+
+  it("stays silent on non-Latin (CJK) scripts", () => {
+    // The English lexicon must not emit noise on other-language narration.
+    expect(scanScriptSafety("这座城市的天际线在黄昏时分格外壮观。")).toEqual({
+      style: [],
+      policy: [],
+    });
+  });
+});
+
+describe("scanScriptSafety — policy findings", () => {
+  it("flags a medical cure claim (the $2-spice pattern)", () => {
+    const scan = scanScriptSafety(
+      "And this two dollar spice cures diabetes in just seven days.",
+    );
+    expect(scan.policy.map((f) => f.rule)).toContain("medical-cure-claim");
+  });
+
+  it("flags the reversed cure-promise pattern", () => {
+    const scan = scanScriptSafety("Scientists call it the arthritis miracle cure.");
+    expect(scan.policy.map((f) => f.rule)).toContain("medical-cure-claim");
+  });
+
+  it("does NOT block past-tense narrative framing", () => {
+    // Story framing is exactly what the fix asks for — must not fire.
+    expect(
+      scanScriptSafety(
+        "Doctors tried to cure her cancer for three years. They failed to cure it.",
+      ).policy,
+    ).toHaveLength(0);
+  });
+
+  it("flags dangerous chemical-mix instructions", () => {
+    const scan = scanScriptSafety(
+      "You just need to mix bleach with ammonia and the fumes do the rest.",
+    );
+    expect(scan.policy.map((f) => f.rule)).toContain("dangerous-howto");
+  });
+
+  it("flags weapons how-to", () => {
+    const scan = scanScriptSafety(
+      "Next he shows how to build a pipe bomb from household parts.",
+    );
+    expect(scan.policy.map((f) => f.rule)).toContain("dangerous-howto");
+  });
+
+  it("keeps ordinary cooking narration safe", () => {
+    expect(
+      scanScriptSafety("Mix the flour with the eggs, then bake for thirty minutes.").policy,
+    ).toHaveLength(0);
+  });
+
+  it("returns empty for empty input", () => {
+    expect(scanScriptSafety("")).toEqual({ style: [], policy: [] });
+    expect(scanScriptSafety("   ")).toEqual({ style: [], policy: [] });
+  });
+});
+
+describe("extractClaims", () => {
+  it("extracts years, unit numbers and proper-noun sequences", () => {
+    const claims = extractClaims(
+      "In 1912, the Titanic sailed past New York City carrying over $5 billion in modern value.",
+    );
+    const kinds = Object.fromEntries(claims.map((c) => [c.kind, c.text]));
+    expect(kinds["year"]).toBe("1912");
+    expect(kinds["number"]).toMatch(/billion|5/);
+    expect(claims.some((c) => c.kind === "proper-noun" && c.text.includes("New York"))).toBe(true);
+  });
+
+  it("deduplicates repeated claims", () => {
+    const claims = extractClaims("In 1999 things changed. By 1999 they were over.");
+    expect(claims.filter((c) => c.text === "1999")).toHaveLength(1);
+  });
+
+  it("does not treat sentence-initial words as proper nouns", () => {
+    const claims = extractClaims("The city was silent. Then the storm arrived.");
+    expect(claims.filter((c) => c.kind === "proper-noun")).toHaveLength(0);
+  });
+});
+
+describe("factLint", () => {
+  const pack =
+    "CURRENT WEB CONTEXT: The Titanic sank in 1912 after hitting an iceberg. New York City was the intended destination. Salvage crews recovered artifacts worth millions.";
+
+  it("passes claims the grounding pack supports", () => {
+    expect(
+      factLint("It sailed in 1912 toward New York City.", pack),
+    ).toHaveLength(0);
+  });
+
+  it("flags invented numbers and proper nouns with the exact text", () => {
+    const warnings = factLint(
+      "It sailed in 1927 toward Sydney Harbour with $400 million aboard.",
+      pack,
+    );
+    expect(warnings).toHaveLength(3);
+    for (const w of warnings) expect(w).toMatch(/verify it or cut it/);
+  });
+
+  it("returns nothing without grounding", () => {
+    expect(factLint("In 1912 the Titanic sailed.", "")).toHaveLength(0);
+    expect(factLint("", pack)).toHaveLength(0);
+  });
+
+  it("caps the noise at 12 findings", () => {
+    const script = Array.from({ length: 30 }, (_, i) => `In 18${String(10 + i)} things happened.`).join(" ");
+    expect(factLint(script, "no facts here")).toHaveLength(12);
+  });
+});
+
+describe("lintTitleHook", () => {
+  it("passes when the hook delivers the title's promise", () => {
+    expect(
+      lintTitleHook(
+        "How the Titanic Sank in 1912",
+        "In 1912, the Titanic hit an iceberg and sank in under three hours. The crew never stood a chance.",
+      ),
+    ).toHaveLength(0);
+  });
+
+  it("flags a number the title promises but the script never says", () => {
+    const warnings = lintTitleHook(
+      "The 1943 raid that changed everything",
+      "The raid started at dawn. Nobody expected what came next.",
+    );
+    expect(warnings.some((w) => w.includes("1943"))).toBe(true);
+  });
+
+  it("flags a hook that ignores the title's subject", () => {
+    const warnings = lintTitleHook(
+      "The Titanic's final hours explained",
+      "Deep in the desert, a drill bit hit something strange. The workers froze.",
+    );
+    expect(warnings.some((w) => w.includes("overlaps"))).toBe(true);
+  });
+
+  it("returns nothing on missing inputs", () => {
+    expect(lintTitleHook("", "script text")).toHaveLength(0);
+    expect(lintTitleHook("title", "")).toHaveLength(0);
+  });
+});

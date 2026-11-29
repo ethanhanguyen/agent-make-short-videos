@@ -19,6 +19,7 @@ import {
   DEFAULT_VIDEO_SOURCE,
 } from "@/lib/constants";
 import { recordTask } from "@/lib/tasksIndex";
+import { scanScriptSafety } from "@/lib/scriptSafety";
 import { logActivity } from "@/lib/activity";
 
 export const dynamic = "force-dynamic";
@@ -121,6 +122,30 @@ export async function POST(req: NextRequest) {
       ...(body.video_script_prompt ? { video_script_prompt: String(body.video_script_prompt) } : {}),
       match_materials_to_script: match,
     };
+
+    // Safety hard gate (W8): the submitted script is re-scanned server-side
+    // — the client's copy can be stale after edits. Policy hits (medical
+    // cures, dangerous instructions) BLOCK the render with the fix named;
+    // style hits ride along as a recorded count.
+    let safetyStyle = 0;
+    if (typeof params.video_script === "string" && params.video_script.trim()) {
+      const scan = scanScriptSafety(params.video_script);
+      safetyStyle = scan.style.length;
+      if (scan.policy.length > 0) {
+        const message = `Script failed the monetization-safety check: ${scan.policy
+          .map((f) => f.message)
+          .join(" ")}`;
+        await logActivity({
+          kind: "generate",
+          input: subject.slice(0, 120),
+          ok: false,
+          ms: Date.now() - started,
+          error: `safety gate: ${scan.policy.map((f) => f.rule).join(",")}`,
+          meta: { policy: scan.policy.map((f) => f.rule).join(","), preflight: "safety" },
+        });
+        return NextResponse.json({ error: message, policy: scan.policy }, { status: 400 });
+      }
+    }
 
     // Material-source preflight: the task-level video_source OVERRIDES the
     // engine's config default (engine/app/services/task.py reads the task
@@ -300,6 +325,8 @@ export async function POST(req: NextRequest) {
           : {}),
         ...(params.voice_name ? { voice: params.voice_name } : {}),
         ...(params.video_language ? { language: params.video_language } : {}),
+        ...(params.bgm_type ? { bgm: params.bgm_type } : {}),
+        ...(safetyStyle > 0 ? { safety_style: safetyStyle } : {}),
       });
     } else {
       console.error("[tasks-index] engine returned no task_id for subject:", subject.slice(0, 120));
@@ -315,6 +342,7 @@ export async function POST(req: NextRequest) {
         est_cost: est.total,
         match_materials: match,
         reedit,
+        ...(safetyStyle > 0 ? { safety_style: safetyStyle } : {}),
       },
     });
     return NextResponse.json({
