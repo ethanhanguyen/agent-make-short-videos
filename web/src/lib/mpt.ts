@@ -77,6 +77,9 @@ export interface GenerateTaskRequest {
   paragraph_number?: number;
   video_script_prompt?: string;
   match_materials_to_script?: boolean;
+  /** App-only marker (stripped by /api/mpt/generate before reaching the
+   *  engine): the submit re-renders an edited prior task. */
+  reedit?: boolean;
 }
 
 /** Non-fatal engine warning (app/services/task.py — e.g. BGM fallback). */
@@ -104,6 +107,10 @@ export interface TaskStatus {
   failed_stage: string | null;
   error: string | null;
   script?: string | null;
+  /** Audio-only tasks (POST /v1/audio, stop_at="audio") expose their artifact
+   *  as a URI like "tasks/<id>/audio.mp3" — engine _task_response_data maps
+   *  it the same way as videos. */
+  audio_file?: string | null;
   warnings?: TaskWarning[] | null;
   generation_activity?: GenerationActivity | null;
   created_at?: number;
@@ -205,6 +212,37 @@ export const mpt = {
       { method: "POST", body: JSON.stringify(body) },
       120_000,
     );
+  },
+
+  /** Audio-only task (voice preview fallback). Mirrors engine AudioRequest
+   *  (app/models/schema.py:235-244): voice_rate defaults to 1.2 there, so the
+   *  caller must always send the real pace; bgm never mixes in the audio path
+   *  but is zeroed defensively. */
+  submitAudioTask(body: {
+    video_script: string;
+    video_language?: string;
+    voice_name?: string;
+    voice_rate?: number;
+    bgm_type?: string;
+    bgm_volume?: number;
+  }) {
+    return engineFetch<{ data: SubmitResult }>("/api/v1/audio", {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+  },
+
+  /** Fetch a task artifact (server-side). `uri` is a task-relative artifact
+   *  URI like "tasks/<id>/audio.mp3" — same input as streamUrl(). */
+  streamArtifact(uri: string, init?: { signal?: AbortSignal }) {
+    const p = uri
+      .replace(/^https?:\/\/[^/]+/, "")
+      .replace(/^\/+/, "")
+      .replace(/^tasks\//, "");
+    return fetch(`${MPT_API_URL}/api/v1/stream/${p}`, {
+      headers: MPT_API_KEY ? { "x-api-key": MPT_API_KEY } : undefined,
+      signal: init?.signal,
+    });
   },
 
   /** List tasks (most recent last page). */

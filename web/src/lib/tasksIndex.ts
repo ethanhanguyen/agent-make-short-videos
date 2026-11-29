@@ -16,6 +16,13 @@ export interface TaskIndexEntry {
   task_id: string;
   subject: string;
   aspect?: string;
+  /** Submit-time snapshot for the "Edit & re-render" loop. The engine never
+   *  returns terms, and its task state is in-memory — without this snapshot
+   *  a finished task could not be reopened in the co-pilot. */
+  script?: string;
+  terms?: string[];
+  voice?: string;
+  language?: string;
   ts: number;
 }
 

@@ -189,8 +189,15 @@ export function TaskCard({
           <div className="text-[12px] leading-relaxed text-err/90">
             {task?.error ?? "Unknown engine error"}
           </div>
-          <div className="mt-1 text-[11px] text-muted">
-            Check Settings → the service badge for the failed stage, then resubmit.
+          <div className="mt-1 flex items-center gap-3 text-[11px] text-muted">
+            <span>Check Settings → the service badge for the failed stage, then resubmit.</span>
+            <a
+              href={`/?edit=${taskId}`}
+              title="Open this task's script and terms in the co-pilot — fix and re-render"
+              className="text-accent underline transition-opacity hover:opacity-80"
+            >
+              ✎ Edit & re-render
+            </a>
           </div>
         </div>
       )}
@@ -235,6 +242,13 @@ export function TaskCard({
               className="inline-flex items-center gap-1.5 rounded-lg bg-surface2 px-3.5 py-2 text-[13px] font-medium transition-colors hover:border-border-strong border border-border"
             >
               ↓ Download MP4
+            </a>
+            <a
+              href={`/?edit=${taskId}`}
+              title="Open this task's script and terms in the co-pilot — tweak and re-render"
+              className="inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-[12px] font-medium text-accent transition-opacity hover:opacity-80"
+            >
+              ✎ Edit & re-render
             </a>
             {videos.length > 1 && (
               <span className="text-[11px] text-muted">{videos.length} videos generated</span>

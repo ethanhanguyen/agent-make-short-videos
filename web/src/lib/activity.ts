@@ -18,6 +18,7 @@ export interface ActivityEntry {
     | "terms"
     | "generate"
     | "research"
+    | "preview"
     | "engine";
   /** input topic / niche — no keys or secrets */
   input?: string;

@@ -43,6 +43,9 @@ const ALLOWED_KEYS = new Set([
   "paragraph_number",
   "video_script_prompt",
   "match_materials_to_script",
+  // App-only marker (never forwarded to the engine): the submit came from the
+  // "Edit & re-render" loop, so the cost ledger and activity log can attribute it.
+  "reedit",
 ]);
 
 function toBool(v: unknown): boolean {
@@ -74,6 +77,7 @@ export async function POST(req: NextRequest) {
       15,
     );
     const match = toBool(body.match_materials_to_script);
+    const reedit = toBool(body.reedit);
     const params: GenerateTaskRequest = {
       video_subject: body.video_subject as string,
       ...(body.video_script ? { video_script: String(body.video_script) } : {}),
@@ -142,6 +146,23 @@ export async function POST(req: NextRequest) {
         task_id: taskId,
         subject: subject.slice(0, 200),
         aspect: params.video_aspect ?? "",
+        // Snapshot for the "Edit & re-render" loop (engine state is
+        // in-memory and never returns terms). Engine accepts terms as a
+        // comma-separated string too (schema.py) — normalize to an array so
+        // the co-pilot can always hydrate editable chips.
+        ...(typeof params.video_script === "string" ? { script: params.video_script } : {}),
+        ...(params.video_terms !== undefined
+          ? {
+              terms: (Array.isArray(params.video_terms)
+                ? params.video_terms
+                : String(params.video_terms).split(",")
+              )
+                .map((t) => t.trim())
+                .filter(Boolean),
+            }
+          : {}),
+        ...(params.voice_name ? { voice: params.voice_name } : {}),
+        ...(params.video_language ? { language: params.video_language } : {}),
       });
     } else {
       console.error("[tasks-index] engine returned no task_id for subject:", subject.slice(0, 120));
@@ -156,6 +177,7 @@ export async function POST(req: NextRequest) {
         videos: video_count,
         est_cost: est.total,
         match_materials: match,
+        reedit,
       },
     });
     return NextResponse.json({

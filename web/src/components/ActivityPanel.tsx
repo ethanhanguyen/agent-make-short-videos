@@ -24,6 +24,7 @@ const KIND_LABEL: Record<string, string> = {
   terms: "Footage terms",
   generate: "Generate",
   engine: "Engine",
+  preview: "Voice preview",
 };
 
 function fmtTime(ts: number): string {
@@ -130,7 +131,7 @@ export function ActivityPanel() {
                   className="flex items-center gap-2.5 rounded-lg bg-surface2 px-3 py-1.5 text-[12px]"
                 >
                   <span className={e.ok ? "text-ok" : "text-err"}>{e.ok ? "✓" : "✕"}</span>
-                  <span className="w-24 shrink-0 font-medium">{KIND_LABEL[e.kind] ?? e.kind}</span>
+                  <span className="w-28 shrink-0 whitespace-nowrap font-medium">{KIND_LABEL[e.kind] ?? e.kind}</span>
                   <span className="min-w-0 flex-1 truncate text-muted" title={e.error ?? e.input}>
                     {e.error ? <span className="text-err">{e.error}</span> : e.input || "—"}
                   </span>

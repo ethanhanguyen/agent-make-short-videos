@@ -14,7 +14,14 @@ export async function GET() {
       tasks: Object.fromEntries(
         Object.entries(index).map(([id, e]) => [
           id,
-          { subject: e.subject, aspect: e.aspect ?? "" },
+          {
+            subject: e.subject,
+            aspect: e.aspect ?? "",
+            ...(e.script ? { script: e.script } : {}),
+            ...(e.terms?.length ? { terms: e.terms } : {}),
+            ...(e.voice ? { voice: e.voice } : {}),
+            ...(e.language ? { language: e.language } : {}),
+          },
         ]),
       ),
     });

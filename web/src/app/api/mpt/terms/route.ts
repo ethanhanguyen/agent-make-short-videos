@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { mpt } from "@/lib/mpt";
-import { TERMS_AMOUNT_DEFAULT, TERMS_AMOUNT_MATCH_SCRIPT } from "@/lib/constants";
+import { MAX_TERMS_UI, TERMS_AMOUNT_DEFAULT, TERMS_AMOUNT_MATCH_SCRIPT } from "@/lib/constants";
 import { countParagraphs } from "@/lib/scriptCheck";
 import { logActivity } from "@/lib/activity";
 
@@ -24,13 +24,13 @@ export async function POST(req: NextRequest) {
     // (app/services/llm.py:1066-1082) with the amount pinned to the paragraph
     // count — no separate LLM path to maintain.
     const perParagraph = body.per_paragraph === true;
-    const beatAmount = Math.min(Math.max(countParagraphs(script), 1), 50);
+    const beatAmount = Math.min(Math.max(countParagraphs(script), 1), MAX_TERMS_UI);
     const r = await mpt.generateTerms({
       video_subject: subject.slice(0, 500),
       video_script: script.slice(0, 8000),
       amount: Math.min(
         Math.max(Number(body.amount) || (perParagraph ? beatAmount : fallbackAmount), 1),
-        50,
+        MAX_TERMS_UI,
       ),
       match_materials_to_script: perParagraph ? true : match,
     });

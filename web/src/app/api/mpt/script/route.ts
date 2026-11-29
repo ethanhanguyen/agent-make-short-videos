@@ -5,13 +5,14 @@ import { logActivity } from "@/lib/activity";
 import {
   HUMAN_DELIVERY_RULES,
   NARRATIVE_SYSTEM_PROMPT,
+  VARIANT_HINTS,
   type ScriptMode,
 } from "@/lib/scriptPrompts";
 import {
   checkNarrativeScript,
   insertParagraphPauses,
 } from "@/lib/scriptCheck";
-import { USER_PROMPT_BUDGET_CHARS } from "@/lib/constants";
+import { USER_PROMPT_BUDGET_CHARS, VARIANT_HINT_MAX_CHARS } from "@/lib/constants";
 
 export const dynamic = "force-dynamic";
 /** Budget for user prompt + app-appended blocks so the engine's clamping
@@ -30,6 +31,10 @@ export async function POST(req: NextRequest) {
     const mode: ScriptMode = body.mode === "explainer" ? "explainer" : "narrative";
     const requestedParagraphs = Math.min(Math.max(Number(body.paragraph_number) || 1, 1), 10);
     const userPrompt = String(body.video_script_prompt ?? "").trim();
+    // Version variants: an optional structural angle from a fixed allowlist
+    // (VARIANT_HINTS ids) that makes repeated generations genuinely diverge.
+    const variantId = String(body.variant_hint ?? "");
+    const variant = VARIANT_HINTS.find((v) => v.id === variantId);
     // Delivery rules are composed exactly once: inside the narrative system
     // prompt (rule 5) for narrative mode, appended at the user level for the
     // explainer path. Never both.
@@ -54,6 +59,9 @@ export async function POST(req: NextRequest) {
     // inform the script, not be dropped when the idea was applied.
     const contextHint = String(body.context_hint ?? "").trim();
     if (contextHint) blocks.push(`Why-now framing: ${contextHint.slice(0, 300)}`);
+    // Variant angle last: it steers the opening strategy, never overrides the
+    // story contract or user prompt (VARIANT_HINT_MAX_CHARS is a static guard).
+    if (variant) blocks.push(variant.hint.slice(0, VARIANT_HINT_MAX_CHARS));
 
     const videoScriptPrompt = blocks.join("\n\n");
     const r = await mpt.generateScript({
@@ -94,9 +102,10 @@ export async function POST(req: NextRequest) {
         mode,
         prompt_chars: videoScriptPrompt.length,
         issues: issues.length,
+        ...(variant ? { variant: variant.id } : {}),
       },
     });
-    return NextResponse.json({ script, issues, mode });
+    return NextResponse.json({ script, issues, mode, variant: variant?.id ?? null });
   } catch (err) {
     const message = err instanceof Error ? err.message : "engine request failed";
     await logActivity({ kind: "script", input: subject.slice(0, 120), ok: false, ms: Date.now() - started, error: message });

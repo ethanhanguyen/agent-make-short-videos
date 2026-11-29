@@ -60,3 +60,33 @@ if (NARRATIVE_SYSTEM_PROMPT.length > ENGINE_MAX_SYSTEM_PROMPT_CHARS) {
 }
 
 export type ScriptMode = "narrative" | "explainer";
+
+/** Structural angle hints that make script "versions" genuinely diverge even
+ *  with a deterministic LLM (the engine script call exposes no temperature
+ *  knob on our path). Each hint steers the narrative opening strategy while
+ *  the story contract above stays intact. */
+export const VARIANT_HINTS: { id: string; label: string; hint: string }[] = [
+  {
+    id: "cold-open",
+    label: "A · Cold open",
+    hint:
+      "Version angle A: open with a vivid in-media-res moment — drop the viewer into the most striking scene first, then explain how we got there.",
+  },
+  {
+    id: "question",
+    label: "B · Question",
+    hint:
+      "Version angle B: open with a provocative question the viewer silently answers, then build the story toward the surprising answer.",
+  },
+  {
+    id: "contrast",
+    label: "C · Contrast",
+    hint:
+      "Version angle C: open with a before/after or expectation-vs-reality contrast — two concrete images colliding in the first sentence.",
+  },
+];
+
+/** Length cap for a variant angle hint appended to the script prompt.
+ *  Hints are static strings (~200 chars each) so the cap is a guard, not a
+ *  constraint the flow can hit. */
+export const VARIANT_HINT_MAX_CHARS = 400;

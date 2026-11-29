@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Badge,
   Button,
@@ -21,14 +21,19 @@ import {
   resolveVoiceProvider,
 } from "@/lib/narration";
 import {
+  DEFAULT_VOICE_RATE,
   DEFAULT_MATCH_MATERIALS_TO_SCRIPT,
   MAX_PARAGRAPH_OPTION,
+  MAX_TERMS_UI,
   TARGET_DURATION_MAX_S,
   TARGET_DURATION_MIN_S,
   USER_PROMPT_BUDGET_CHARS,
+  VOICE_RATE_MAX,
+  VOICE_RATE_MIN,
 } from "@/lib/constants";
 import type { ScriptMode } from "@/lib/scriptPrompts";
-import { checkNarrativeScript } from "@/lib/scriptCheck";
+import { VARIANT_HINTS } from "@/lib/scriptPrompts";
+import { checkNarrativeScript, countParagraphs } from "@/lib/scriptCheck";
 import type { GenerateTaskRequest, VideoAspect } from "@/lib/mpt";
 import { Alert, describeHelperError } from "@/components/ui";
 
@@ -70,7 +75,7 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
   const [voice, setVoice] = useState(voicesFor("en")[0].value);
   const [subtitles, setSubtitles] = useState(true);
   // Voice pacing: 0.9–1.1 — slightly slower reads distinctly more human.
-  const [voiceRate, setVoiceRate] = useState(0.95);
+  const [voiceRate, setVoiceRate] = useState(DEFAULT_VOICE_RATE);
 
   // co-pilot state
   const [script, setScript] = useState("");
@@ -81,6 +86,41 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
   const [termsError, setTermsError] = useState<string | null>(null);
   // Beat-aligned terms: exactly one visual term per script paragraph, in order.
   const [beatTerms, setBeatTerms] = useState(true);
+  // Manual term curation: true once the user adds/edits/deletes a term —
+  // regeneration then asks before overwriting hand work.
+  const [termsEdited, setTermsEdited] = useState(false);
+  const [confirmReplaceTerms, setConfirmReplaceTerms] = useState(false);
+  // Inline chip editing state: index being renamed + its draft text.
+  const [editingTermIndex, setEditingTermIndex] = useState<number | null>(null);
+  const [editingTermValue, setEditingTermValue] = useState("");
+  const [newTermValue, setNewTermValue] = useState("");
+
+  // Voice preview: one <audio> element driven imperatively; blobs cached
+  // client-side per (voice, rate, text) so repeat clicks are instant.
+  const [previewState, setPreviewState] = useState<"idle" | "loading" | "playing" | "error">("idle");
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const previewAudioRef = useRef<HTMLAudioElement | null>(null);
+  const previewCacheRef = useRef<Map<string, string>>(new Map());
+
+  // Script versions (variant workflow): parallel script+terms generation,
+  // judged side-by-side before any render minutes are spent.
+  interface ScriptVariant {
+    id: string;
+    label: string;
+    script: string;
+    terms: string[];
+    issues: string[];
+    error: string | null;
+  }
+  const [variants, setVariants] = useState<ScriptVariant[] | null>(null);
+  const [variantsLoading, setVariantsLoading] = useState(false);
+  const [activeVariant, setActiveVariant] = useState<"custom" | number>("custom");
+  const [variantsError, setVariantsError] = useState<string | null>(null);
+  // Hydration notice for the "Edit & re-render" entry point.
+  const [editNotice, setEditNotice] = useState<string | null>(null);
+  // True once the co-pilot was hydrated from a prior task — the submit is
+  // then attributed as a re-edit in the ledger/activity log.
+  const [reediting, setReediting] = useState(false);
 
   // enhancer / discovery
   const [enhance, setEnhance] = useState<{
@@ -178,6 +218,37 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
     refreshTasks();
   }, [refreshTasks]);
 
+  // "Edit & re-render": hydrate the co-pilot from a finished task's submit-time
+  // snapshot (web/data/tasks-index.jsonl via GET /api/mpt/tasks-index).
+  useEffect(() => {
+    const editId = new URLSearchParams(window.location.search).get("edit");
+    if (!editId) return;
+    window.history.replaceState({}, "", window.location.pathname); // one-shot
+    fetch("/api/mpt/tasks-index", { cache: "no-store" })
+      .then((r) => r.json())
+      .then((j) => {
+        const e = j?.tasks?.[editId];
+        if (!e) {
+          setEditNotice(`Task ${editId.slice(0, 8)} has no stored script snapshot to edit.`);
+          return;
+        }
+        setTopic(e.subject ?? "");
+        if (e.language) setLanguage(e.language);
+        if (e.voice) setVoice(e.voice);
+        if (e.script) {
+          setScript(e.script);
+          setScriptStatus("ready");
+        }
+        if (Array.isArray(e.terms) && e.terms.length > 0) {
+          setTerms(e.terms);
+          setTermsStatus("ready");
+        }
+        setEditNotice(`Editing the script and terms from task ${editId.slice(0, 8)} — tweak, then Generate video.`);
+        setReediting(true);
+      })
+      .catch(() => setEditNotice(`Could not load task ${editId.slice(0, 8)} for editing.`));
+  }, []);
+
   const voices = useMemo(() => {
     const list = voicesFor(language).map((v) => ({
       value: v.value,
@@ -272,8 +343,15 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
     }
   };
 
-  const runTerms = async () => {
+  const runTerms = async (force = false) => {
     if (!script.trim()) return;
+    // Hand-curated terms are work — never overwrite them silently. `force`
+    // comes from the inline confirmation, dodging stale-closure state.
+    if (termsEdited && !force && !confirmReplaceTerms) {
+      setConfirmReplaceTerms(true);
+      return;
+    }
+    setConfirmReplaceTerms(false);
     setTermsStatus("loading");
     setTermsError(null);
     try {
@@ -294,11 +372,199 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
       } else {
         setTerms(json.terms ?? []);
         setTermsStatus("ready");
+        setTermsEdited(false);
       }
     } catch (err) {
       setTermsError(err instanceof Error ? err.message : "network error");
       setTermsStatus("none");
     }
+  };
+
+  /** Preview the selected voice: server synthesizes a short sample (fast
+   *  edge-tts CLI path, engine audio-task fallback) and returns MP3 bytes.
+   *  Client caches blobs per (voice, rate, text) so repeat clicks are free. */
+  const runVoicePreview = async () => {
+    if (previewState === "loading") return;
+    setPreviewError(null);
+    // Hear the script's own opening when there is one; else server default.
+    const firstBeat = script.split(/\n{2,}/).map((s) => s.trim()).filter(Boolean)[0] ?? "";
+    const firstSentence = (firstBeat.match(/^[^.!?。！？…\[]*[.!?。！？…]/)?.[0] ?? firstBeat).trim();
+    const key = `${voice}|${voiceRate}|${language}|${firstSentence}`;
+    // Stop whatever is playing before (re)fetching.
+    previewAudioRef.current?.pause();
+    previewAudioRef.current = null;
+    const cached = previewCacheRef.current.get(key);
+    if (cached) {
+      playPreviewBlob(cached);
+      return;
+    }
+    setPreviewState("loading");
+    try {
+      const r = await fetch("/api/mpt/voice-preview", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          voice_name: voice,
+          voice_rate: voiceRate,
+          language,
+          ...(firstSentence ? { text: firstSentence } : {}),
+        }),
+      });
+      if (!r.ok) {
+        const j = await r.json().catch(() => ({}));
+        throw new Error(j?.error ?? `preview failed (HTTP ${r.status})`);
+      }
+      const blob = await r.blob();
+      const url = URL.createObjectURL(blob);
+      previewCacheRef.current.set(key, url);
+      playPreviewBlob(url);
+    } catch (err) {
+      setPreviewState("error");
+      setPreviewError(err instanceof Error ? err.message : "voice preview failed");
+    }
+  };
+
+  const playPreviewBlob = (url: string) => {
+    const audio = new Audio(url);
+    previewAudioRef.current = audio;
+    audio.onplay = () => setPreviewState("playing");
+    audio.onended = () => setPreviewState("idle");
+    audio.onerror = () => {
+      setPreviewState("error");
+      setPreviewError("audio playback failed");
+    };
+    audio.play().catch((err) => {
+      setPreviewState("error");
+      setPreviewError(err instanceof Error ? err.message : "audio playback failed");
+    });
+  };
+
+  /** Generate 2–3 full script versions in parallel (structural angle hints
+   *  keep them genuinely different), then beat terms per version in parallel.
+   *  Judged before rendering — visual alignment is decided on terms + script,
+   *  not after minutes of render. */
+  const runVariants = async () => {
+    if (!topic.trim() || variantsLoading) return;
+    setVariantsLoading(true);
+    setVariantsError(null);
+    setVariants(
+      VARIANT_HINTS.map((v) => ({
+        id: v.id,
+        label: v.label,
+        script: "",
+        terms: [],
+        issues: [],
+        error: null,
+      })),
+    );
+    setActiveVariant(0);
+    try {
+      const scriptResults = await Promise.allSettled(
+        VARIANT_HINTS.map((v) =>
+          fetch("/api/mpt/script", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              video_subject: topic,
+              video_language: language,
+              paragraph_number: paragraphNumber,
+              video_script_prompt: scriptPrompt,
+              ground_context: groundContext,
+              mode: scriptMode,
+              voice_rate: voiceRate,
+              variant_hint: v.id,
+              ...(appliedIdea
+                ? { context_hint: `angle: ${appliedIdea.angle} · why now: ${appliedIdea.heat}` }
+                : {}),
+            }),
+          }).then(async (r) => {
+            const j = await r.json();
+            if (j.error) throw new Error(j.error);
+            return j as { script: string; issues: string[] };
+          }),
+        ),
+      );
+      // Terms per successful variant, also in parallel (beat-aligned, one per
+      // paragraph — the same judgment data the single path shows).
+      const termResults = await Promise.allSettled(
+        scriptResults.map((sr) =>
+          sr.status !== "fulfilled"
+            ? Promise.reject(sr.reason)
+            : fetch("/api/mpt/terms", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  video_subject: topic,
+                  video_script: sr.value.script,
+                  match_materials_to_script: matchScript,
+                  per_paragraph: beatTerms,
+                }),
+              }).then(async (r) => {
+                const j = await r.json();
+                if (j.error) throw new Error(j.error);
+                return (j.terms ?? []) as string[];
+              }),
+        ),
+      );
+      const next = VARIANT_HINTS.map((hint, i) => {
+        const sr = scriptResults[i];
+        const tr = termResults[i];
+        return {
+          id: hint.id,
+          label: hint.label,
+          script: sr.status === "fulfilled" ? sr.value.script : "",
+          terms: tr.status === "fulfilled" ? tr.value : [],
+          issues: sr.status === "fulfilled" ? sr.value.issues : [],
+          error:
+            sr.status === "rejected"
+              ? sr.reason instanceof Error
+                ? sr.reason.message
+                : String(sr.reason)
+              : tr.status === "rejected"
+                ? tr.reason instanceof Error
+                  ? tr.reason.message
+                  : String(tr.reason)
+                : null,
+        };
+      });
+      setVariants(next);
+      if (next.every((v) => v.error)) {
+        setVariantsError(next[0]?.error ?? "variant generation failed");
+      }
+    } catch (err) {
+      setVariantsError(err instanceof Error ? err.message : "variant generation failed");
+    } finally {
+      setVariantsLoading(false);
+    }
+  };
+
+  /** Promote a variant into the main co-pilot (script + terms + beat gate). */
+  const applyVariant = (i: number) => {
+    const v = variants?.[i];
+    if (!v || v.error) return;
+    setScript(v.script);
+    setTerms(v.terms);
+    setTermsEdited(false);
+    setConfirmReplaceTerms(false);
+    setActiveVariant("custom");
+    setScriptStatus("ready");
+    setTermsStatus(v.terms.length ? "ready" : "none");
+  };
+
+  const commitTermEdit = (index: number) => {
+    const value = editingTermValue.trim().slice(0, 120);
+    setEditingTermIndex(null);
+    if (!value || terms[index] === value) return;
+    setTerms(terms.map((t, j) => (j === index ? value : t)));
+    setTermsEdited(true);
+  };
+
+  const addTerm = () => {
+    const value = newTermValue.trim().slice(0, 120);
+    if (!value || terms.length >= MAX_TERMS_UI) return;
+    setTerms([...terms, value]);
+    setTermsEdited(true);
+    setNewTermValue("");
   };
 
   const submit = async () => {
@@ -324,6 +590,7 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
       match_materials_to_script: matchScript,
       n_threads: 4,
       paragraph_number: paragraphNumber,
+      reedit: reediting,
       ...(scriptPrompt ? { video_script_prompt: scriptPrompt } : {}),
     };
     try {
@@ -529,7 +796,10 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
               ))}
               {enhance.terms.length > 0 && (
                 <button
-                  onClick={() => setTerms(enhance.terms)}
+                  onClick={() => {
+                    setTerms(enhance.terms);
+                    setTermsEdited(true);
+                  }}
                   className="text-[11px] text-accent underline"
                 >
                   {terms.length === 0
@@ -566,18 +836,36 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
             </div>
             <div>
               <Label>Voice</Label>
-              <Select value={voice} onChange={setVoice} options={voices} />
+              <div className="flex items-center gap-1.5">
+                <div className="min-w-0 flex-1">
+                  <Select value={voice} onChange={setVoice} options={voices} />
+                </div>
+                <Button
+                  variant="ghost"
+                  className="shrink-0 px-2"
+                  title="Preview this voice on your script's opening line"
+                  onClick={runVoicePreview}
+                  disabled={previewState === "loading"}
+                >
+                  {previewState === "loading" ? <Spinner /> : previewState === "playing" ? "◼" : "▶"}
+                </Button>
+              </div>
+              {previewState === "error" && previewError && (
+                <Alert tone="error" className="mt-1.5">
+                  {describeHelperError(previewError).message}
+                </Alert>
+              )}
             </div>
           </div>
           <div className="mt-2">
             <Toggle checked={subtitles} onChange={setSubtitles} label="Burn subtitles" />
           </div>
           <div className="mt-2">
-            <Label hint={`${voiceRate.toFixed(2)}× — 0.95 reads more human`}>Voice pace</Label>
+            <Label hint={`${voiceRate.toFixed(2)}× — ${DEFAULT_VOICE_RATE} reads more human`}>Voice pace</Label>
             <input
               type="range"
-              min={0.8}
-              max={1.2}
+              min={VOICE_RATE_MIN}
+              max={VOICE_RATE_MAX}
               step={0.05}
               value={voiceRate}
               onChange={(e) => setVoiceRate(Number(e.target.value))}
@@ -588,6 +876,11 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
 
         {/* Co-pilot */}
         <div className="rounded-xl border border-border bg-surface p-4">
+          {editNotice && (
+            <Alert tone="info" className="mb-3">
+              {editNotice}
+            </Alert>
+          )}
           <div className="mb-2 flex items-center justify-between gap-2">
             <span className="text-[13px] font-medium">Script co-pilot</span>
             <div className="flex items-center gap-2">
@@ -639,13 +932,103 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
               {scriptStatus === "loading" ? <Spinner /> : "📝"} Generate script
             </Button>
             <Button
+              variant="default"
+              onClick={runVariants}
+              disabled={variantsLoading || !topic.trim()}
+              title="Generate 3 script versions with different structural angles, each with its own footage terms — pick the best-aligned one before rendering"
+            >
+              {variantsLoading ? <Spinner /> : "🎲"} Generate versions
+            </Button>
+            <Button
               variant="ghost"
-              onClick={runTerms}
+              onClick={() => runTerms()}
               disabled={termsStatus === "loading" || !script.trim()}
             >
               {termsStatus === "loading" ? <Spinner /> : "🏷"} Footage terms
             </Button>
           </div>
+          {variantsError && (
+            <Alert
+              tone="error"
+              className="mt-2"
+              action={variantsError.includes("LLM") ? { label: "Fix in Settings", href: "/settings" } : undefined}
+            >
+              {describeHelperError(variantsError).message}
+            </Alert>
+          )}
+          {variants && (
+            <div className="mt-3 space-y-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {variantsLoading && (
+                  <span className="text-[11px] text-muted">Generating versions in parallel…</span>
+                )}
+                {variants.map((v, i) => (
+                  <button
+                    key={v.id}
+                    onClick={() => setActiveVariant(i)}
+                    className={`rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                      activeVariant === i
+                        ? "border-accent/50 bg-accent/10 text-accent"
+                        : v.error
+                          ? "border-err/30 text-err"
+                          : "border-border text-muted hover:border-accent/40"
+                    }`}
+                  >
+                    {v.label}
+                    {!v.error && v.script && (
+                      <span className="ml-1 text-faint">≈{estimateSeconds(v.script, voiceRate)}s</span>
+                    )}
+                  </button>
+                ))}
+              </div>
+              {typeof activeVariant === "number" && variants[activeVariant] && (
+                <div className="rounded-lg border border-border bg-surface2 p-3">
+                  {variants[activeVariant].error ? (
+                    <Alert tone="error">
+                      {describeHelperError(variants[activeVariant].error ?? "").message}
+                    </Alert>
+                  ) : (
+                    <>
+                      <div className="whitespace-pre-wrap text-[12px] leading-relaxed text-text">
+                        {variants[activeVariant].script || "…"}
+                      </div>
+                      {variants[activeVariant].issues.length > 0 && (
+                        <div className="mt-2 text-[11px] text-warn">
+                          {variants[activeVariant].issues.join(" · ")}
+                        </div>
+                      )}
+                      {variants[activeVariant].terms.length > 0 && (
+                        <div className="mt-2 flex flex-wrap gap-1">
+                          {variants[activeVariant].terms.map((t, ti) => (
+                            <span
+                              key={ti}
+                              className="rounded-md bg-surface px-1.5 py-0.5 text-[10px] text-muted"
+                            >
+                              {t}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                      <div className="mt-2 flex items-center gap-2">
+                        <Button
+                          variant="primary"
+                          className="px-3 py-1.5 text-[12px]"
+                          onClick={() => applyVariant(activeVariant)}
+                        >
+                          Use this version
+                        </Button>
+                        {variants[activeVariant].terms.length > 0 && (
+                          <span className="text-[10px] text-faint">
+                            loads script + {variants[activeVariant].terms.length} beat terms
+                          </span>
+                        )}
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
           {scriptError && (
             <Alert
               tone="error"
@@ -671,24 +1054,93 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
               label="Beat-aligned terms — one visual term per paragraph"
             />
           </div>
+          {terms.length > 0 && beatTerms && script.trim() && terms.length !== countParagraphs(script) && (
+            <p className="mt-2 text-[11px] text-warn">
+              {terms.length} terms but {countParagraphs(script)} script beats — beat-aligned matching
+              works best with exactly one term per paragraph.
+            </p>
+          )}
+          {confirmReplaceTerms && termsEdited && (
+            <Alert tone="warn" className="mt-2">
+              Replace your {terms.length} edited term{terms.length === 1 ? "" : "s"} with a fresh
+              generation?{" "}
+              <button
+                onClick={() => {
+                  setConfirmReplaceTerms(false);
+                  runTerms(true);
+                }}
+                className="underline"
+              >
+                Yes, replace
+              </button>{" "}
+              ·{" "}
+              <button onClick={() => setConfirmReplaceTerms(false)} className="underline">
+                Keep mine
+              </button>
+            </Alert>
+          )}
           {terms.length > 0 && (
             <div className="mt-3 flex flex-wrap gap-1.5">
-              {terms.map((t, i) => (
-                <span
-                  key={i}
-                  className="group flex items-center gap-1 rounded-md bg-surface2 px-2 py-1 text-[11px] text-muted"
-                >
-                  {t}
-                  <button
-                    onClick={() => setTerms(terms.filter((_, j) => j !== i))}
-                    className="text-faint transition-colors hover:text-err"
+              {terms.map((t, i) =>
+                editingTermIndex === i ? (
+                  <input
+                    key={i}
+                    autoFocus
+                    value={editingTermValue}
+                    onChange={(e) => setEditingTermValue(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") commitTermEdit(i);
+                      if (e.key === "Escape") setEditingTermIndex(null);
+                    }}
+                    onBlur={() => commitTermEdit(i)}
+                    className="w-40 rounded-md border border-accent/50 bg-surface px-2 py-1 text-[11px] outline-none"
+                  />
+                ) : (
+                  <span
+                    key={i}
+                    className="group flex items-center gap-1 rounded-md bg-surface2 px-2 py-1 text-[11px] text-muted"
                   >
-                    ✕
-                  </button>
-                </span>
-              ))}
+                    <button
+                      onClick={() => {
+                        setEditingTermIndex(i);
+                        setEditingTermValue(t);
+                      }}
+                      title="Click to edit this term"
+                      className="transition-colors hover:text-text"
+                    >
+                      {t}
+                    </button>
+                    <button
+                      onClick={() => {
+                        setTerms(terms.filter((_, j) => j !== i));
+                        setTermsEdited(true);
+                      }}
+                      className="text-faint transition-colors hover:text-err"
+                    >
+                      ✕
+                    </button>
+                  </span>
+                ),
+              )}
             </div>
           )}
+          <form
+            className="mt-2 flex gap-1.5"
+            onSubmit={(e) => {
+              e.preventDefault();
+              addTerm();
+            }}
+          >
+            <TextInput
+              placeholder={terms.length ? "Add a footage term…" : "Add the first footage term…"}
+              value={newTermValue}
+              onChange={(e) => setNewTermValue(e.target.value)}
+              className="text-[12px]"
+            />
+            <Button variant="ghost" className="shrink-0 px-2" onClick={addTerm} disabled={!newTermValue.trim()}>
+              +
+            </Button>
+          </form>
         </div>
 
         {/* Advanced */}
