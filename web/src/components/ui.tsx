@@ -1,0 +1,194 @@
+"use client";
+
+// Small hand-rolled UI primitives (shadcn-style API, no dependency).
+
+import { createContext, useContext, useState, type ReactNode } from "react";
+
+export function Button({
+  children,
+  onClick,
+  variant = "default",
+  disabled,
+  className = "",
+  type = "button",
+  title,
+}: {
+  children: ReactNode;
+  onClick?: () => void;
+  variant?: "default" | "primary" | "ghost" | "danger";
+  disabled?: boolean;
+  className?: string;
+  type?: "button" | "submit";
+  title?: string;
+}) {
+  const styles = {
+    primary:
+      "bg-accent text-white hover:bg-accent-hover disabled:opacity-40 shadow-[0_0_0_1px_rgba(109,124,255,0.4),0_4px_16px_rgba(109,124,255,0.25)]",
+    default:
+      "bg-surface2 text-text border border-border hover:border-border-strong disabled:opacity-40",
+    ghost: "text-muted hover:bg-surface2 hover:text-text disabled:opacity-40",
+    danger: "text-err hover:bg-err/10 disabled:opacity-40",
+  }[variant];
+  return (
+    <button
+      type={type}
+      title={title}
+      onClick={onClick}
+      disabled={disabled}
+      className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3.5 py-2 text-[13px] font-medium transition-all active:scale-[0.98] disabled:cursor-not-allowed ${styles} ${className}`}
+    >
+      {children}
+    </button>
+  );
+}
+
+export function Label({ children, hint }: { children: ReactNode; hint?: string }) {
+  return (
+    <div className="mb-1.5 flex items-baseline justify-between">
+      <label className="text-[12px] font-medium text-muted">{children}</label>
+      {hint && <span className="text-[11px] text-muted/60">{hint}</span>}
+    </div>
+  );
+}
+
+const inputCls =
+  "w-full rounded-lg border border-border bg-surface px-3 py-2 text-[13px] text-text placeholder:text-muted/50 outline-none transition-colors focus:border-accent/60 focus:ring-2 focus:ring-accent/20";
+
+export function TextInput(props: React.InputHTMLAttributes<HTMLInputElement>) {
+  return <input {...props} className={`${inputCls} ${props.className ?? ""}`} />;
+}
+
+export function TextArea(props: React.TextareaHTMLAttributes<HTMLTextAreaElement>) {
+  return <textarea {...props} className={`${inputCls} resize-y ${props.className ?? ""}`} />;
+}
+
+export function Select({
+  value,
+  onChange,
+  options,
+  className = "",
+}: {
+  value: string;
+  onChange: (v: string) => void;
+  options: { value: string; label: string }[];
+  className?: string;
+}) {
+  return (
+    <div className={`relative ${className}`}>
+      <select
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        className={`${inputCls} appearance-none pr-8`}
+      >
+        {options.map((o) => (
+          <option key={o.value} value={o.value} className="bg-surface">
+            {o.label}
+          </option>
+        ))}
+      </select>
+      <svg
+        className="pointer-events-none absolute right-2.5 top-1/2 h-2.5 w-2.5 -translate-y-1/2 text-muted"
+        viewBox="0 0 10 6"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.5"
+      >
+        <path d="M1 1l4 4 4-4" />
+      </svg>
+    </div>
+  );
+}
+
+export function Badge({
+  tone = "neutral",
+  children,
+}: {
+  tone?: "neutral" | "ok" | "warn" | "err" | "accent";
+  children: ReactNode;
+}) {
+  const styles = {
+    neutral: "border-border text-muted",
+    ok: "border-ok/30 bg-ok/10 text-ok",
+    warn: "border-warn/30 bg-warn/10 text-warn",
+    err: "border-err/30 bg-err/10 text-err",
+    accent: "border-accent/30 bg-accent/10 text-accent",
+  }[tone];
+  return (
+    <span
+      className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium ${styles}`}
+    >
+      {children}
+    </span>
+  );
+}
+
+const CollapsibleCtx = createContext<{ open: boolean; toggle: () => void }>({
+  open: false,
+  toggle: () => {},
+});
+
+export function Collapsible({
+  title,
+  children,
+  defaultOpen = false,
+}: {
+  title: string;
+  children: ReactNode;
+  defaultOpen?: boolean;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
+  return (
+    <CollapsibleCtx.Provider value={{ open, toggle: () => setOpen(!open) }}>
+      <div className="overflow-hidden rounded-xl border border-border bg-surface">
+        <button
+          onClick={() => setOpen(!open)}
+          className="flex w-full items-center justify-between px-4 py-3 text-left transition-colors hover:bg-surface2"
+        >
+          <span className="text-[13px] font-medium">{title}</span>
+          <span
+            className={`text-muted transition-transform duration-200 ${open ? "rotate-90" : ""}`}
+          >
+            ›
+          </span>
+        </button>
+        {open && (
+          <div className="space-y-4 border-t border-border px-4 py-4">{children}</div>
+        )}
+      </div>
+    </CollapsibleCtx.Provider>
+  );
+}
+
+export function Toggle({
+  checked,
+  onChange,
+  label,
+}: {
+  checked: boolean;
+  onChange: (v: boolean) => void;
+  label: string;
+}) {
+  return (
+    <button
+      onClick={() => onChange(!checked)}
+      className="flex items-center justify-between gap-3 py-1"
+    >
+      <span className="text-[13px]">{label}</span>
+      <span
+        className={`relative h-5 w-9 shrink-0 rounded-full transition-colors ${checked ? "bg-accent" : "bg-border-strong"}`}
+      >
+        <span
+          className={`absolute top-0.5 h-4 w-4 rounded-full bg-white transition-transform ${checked ? "translate-x-[18px]" : "translate-x-0.5"}`}
+        />
+      </span>
+    </button>
+  );
+}
+
+export function Spinner({ className = "" }: { className?: string }) {
+  return (
+    <span
+      className={`inline-block h-3.5 w-3.5 animate-spin rounded-full border-[1.5px] border-current border-t-transparent ${className}`}
+    />
+  );
+}

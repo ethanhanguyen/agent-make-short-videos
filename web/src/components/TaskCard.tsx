@@ -1,0 +1,252 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import {
+  mpt,
+  stageForProgress,
+  TaskState,
+  type TaskStatus,
+} from "@/lib/mpt";
+import { Badge, Button, Spinner } from "./ui";
+
+type Phase = "running" | "done" | "failed" | "lost";
+
+function phaseOf(t: TaskStatus | null, lost: boolean): Phase {
+  if (lost) return "lost";
+  if (!t) return "running";
+  if (t.state === TaskState.COMPLETE) return "done";
+  if (t.state === TaskState.FAILED) return "failed";
+  return "running";
+}
+
+export function TaskCard({
+  taskId,
+  subject,
+  aspect,
+  onDeleted,
+  autoOpen,
+}: {
+  taskId: string;
+  subject: string;
+  aspect: string;
+  onDeleted?: () => void;
+  autoOpen?: boolean;
+}) {
+  const [task, setTask] = useState<TaskStatus | null>(null);
+  const [lost, setLost] = useState(false);
+  const [netError, setNetError] = useState<string | null>(null);
+  const [elapsed, setElapsed] = useState(0);
+  const [activeVideo, setActiveVideo] = useState(0);
+  const [social, setSocial] = useState<Record<string, string | string[]> | null>(null);
+  const [socialLoading, setSocialLoading] = useState(false);
+
+  const loadSocial = async () => {
+    if (!task?.script) return;
+    setSocialLoading(true);
+    try {
+      const r = await fetch("/api/mpt/social", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ video_subject: subject, video_script: task.script }),
+      });
+      const json = await r.json();
+      if (json?.data) setSocial(json.data);
+    } finally {
+      setSocialLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    let stop = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      try {
+        const r = await fetch(`/api/mpt/tasks/${taskId}`, { cache: "no-store" });
+        if (r.status === 410) {
+          setLost(true);
+          return;
+        }
+        const json = await r.json();
+        if (json?.data) {
+          setTask(json.data);
+          setNetError(null);
+          if (json.data.state === TaskState.COMPLETE || json.data.state === TaskState.FAILED)
+            return; // terminal
+        } else {
+          setNetError(json?.error ?? "poll failed");
+        }
+      } catch {
+        setNetError("engine unreachable");
+      }
+      if (!stop) timer = setTimeout(poll, 2000);
+    };
+    poll();
+    return () => {
+      stop = true;
+      clearTimeout(timer);
+    };
+  }, [taskId]);
+
+  useEffect(() => {
+    const t = setInterval(() => setElapsed((e) => e + 1), 1000);
+    return () => clearInterval(t);
+  }, []);
+
+  const phase = phaseOf(task, lost);
+  const progress = task?.progress ?? 0;
+  const videos = task?.videos ?? [];
+  const videoUrl = videos[activeVideo] ? mpt.streamUrl(videos[activeVideo]) : null;
+  const script = task?.script ?? null;
+  const mm = String(Math.floor(elapsed / 60)).padStart(2, "0");
+  const ss = String(elapsed % 60).padStart(2, "0");
+
+  const deleteTask = async () => {
+    await fetch(`/api/mpt/tasks/${taskId}`, { method: "DELETE" });
+    onDeleted?.();
+  };
+
+  return (
+    <div className="fade-up overflow-hidden rounded-xl border border-border bg-surface">
+      {/* header */}
+      <div className="flex items-center justify-between gap-3 px-4 py-3">
+        <div className="min-w-0 flex-1">
+          <div className="truncate text-[13px] font-medium" title={subject}>
+            {subject}
+          </div>
+          <div className="mt-0.5 flex items-center gap-2 text-[11px] text-muted">
+            <span>{aspect}</span>
+            <span>·</span>
+            <span>{taskId.slice(0, 8)}</span>
+            {phase === "running" && (
+              <>
+                <span>·</span>
+                <span className="tabular-nums">
+                  {mm}:{ss}
+                </span>
+              </>
+            )}
+          </div>
+        </div>
+        <div className="flex items-center gap-2">
+          {phase === "running" && <Badge tone="accent">{stageForProgress(progress)}</Badge>}
+          {phase === "done" && <Badge tone="ok">✓ Complete</Badge>}
+          {phase === "failed" && <Badge tone="err">✕ Failed{task?.failed_stage ? ` · ${task.failed_stage}` : ""}</Badge>}
+          {phase === "lost" && <Badge tone="warn">Engine restarted — record lost</Badge>}
+          {phase !== "running" && (
+            <Button variant="ghost" onClick={deleteTask} title="Remove from list" className="px-2">
+              ✕
+            </Button>
+          )}
+        </div>
+      </div>
+
+      {/* body */}
+      {phase === "running" && (
+        <div className="px-4 pb-4">
+          <div className="h-1.5 overflow-hidden rounded-full bg-surface2">
+            <div
+              className="h-full rounded-full bg-accent transition-all duration-700"
+              style={{ width: `${Math.max(progress, 3)}%` }}
+            />
+          </div>
+          <div className="mt-2 flex items-center justify-between text-[11px] text-muted">
+            <span>{netError ? <span className="text-warn">{netError} — retrying…</span> : `${progress}%`}</span>
+            <span className="tabular-nums">{progress}%</span>
+          </div>
+        </div>
+      )}
+
+      {phase === "failed" && (
+        <div className="mx-4 mb-4 rounded-lg border border-err/25 bg-err/5 px-3 py-2.5">
+          <div className="text-[12px] leading-relaxed text-err/90">
+            {task?.error ?? "Unknown engine error"}
+          </div>
+          <div className="mt-1 text-[11px] text-muted">
+            Check Settings → the service badge for the failed stage, then resubmit.
+          </div>
+        </div>
+      )}
+
+      {phase === "lost" && (
+        <div className="mx-4 mb-4 rounded-lg border border-warn/25 bg-warn/5 px-3 py-2.5 text-[12px] text-warn/90">
+          The engine restarted while this task was running (in-memory task state).
+          The video may still exist on disk in <code className="text-[11px]">engine/storage/tasks/{taskId}</code> — resubmit to regenerate.
+        </div>
+      )}
+
+      {phase === "done" && videoUrl && (
+        <div className="mx-4 mb-4">
+          <div className="relative flex justify-center overflow-hidden rounded-lg bg-black/60">
+            <video
+              src={videoUrl}
+              controls
+              autoPlay={autoOpen}
+              className={`max-h-[60vh] ${aspect === "9:16" ? "w-auto" : "w-full"}`}
+            />
+          </div>
+          {videos.length > 1 && (
+            <div className="mt-2 flex gap-1.5">
+              {videos.map((_, i) => (
+                <button
+                  key={i}
+                  onClick={() => setActiveVideo(i)}
+                  className={`rounded-md px-2.5 py-1 text-[11px] transition-colors ${
+                    i === activeVideo
+                      ? "bg-accent text-white"
+                      : "bg-surface2 text-muted hover:text-text"
+                  }`}
+                >
+                  #{i + 1}
+                </button>
+              ))}
+            </div>
+          )}
+          <div className="mt-2 flex items-center gap-2">
+            <a
+              href={mpt.downloadUrl(videos[activeVideo])}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-surface2 px-3.5 py-2 text-[13px] font-medium transition-colors hover:border-border-strong border border-border"
+            >
+              ↓ Download MP4
+            </a>
+            {videos.length > 1 && (
+              <span className="text-[11px] text-muted">{videos.length} videos generated</span>
+            )}
+          </div>
+          {/* social metadata */}
+          {!social && script && (
+            <button
+              onClick={loadSocial}
+              disabled={socialLoading}
+              className="mt-2 text-[12px] text-accent transition-opacity hover:opacity-80 disabled:opacity-50"
+            >
+              {socialLoading ? "Generating…" : "✦ Generate title & hashtags"}
+            </button>
+          )}
+          {social && (
+            <div className="fade-up mt-3 space-y-2 rounded-lg border border-border bg-surface2 p-3">
+              {Object.entries(social).map(([k, v]) => (
+                <div key={k}>
+                  <div className="text-[10px] uppercase tracking-wide text-muted">{k}</div>
+                  <div className="mt-0.5 flex items-start gap-2">
+                    <div className="flex-1 text-[12px] leading-relaxed">
+                      {Array.isArray(v) ? v.join(" ") : v}
+                    </div>
+                    <button
+                      onClick={() =>
+                        navigator.clipboard.writeText(Array.isArray(v) ? v.join(" ") : String(v))
+                      }
+                      className="shrink-0 text-[11px] text-muted transition-colors hover:text-text"
+                    >
+                      copy
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+      {phase === "running" && <Spinner className="mx-4 mb-4 text-accent" />}
+    </div>
+  );
+}

@@ -1,0 +1,17 @@
+# Engine: pinned clone + all local state (keys, storage, videos)
+/engine/
+
+# Next.js
+web/node_modules/
+web/.next/
+web/out/
+web/.env*.local
+web/next-env.d.ts
+web/.playwright-cli/
+.playwright-cli/
+
+# Local
+*.log
+.DS_Store
+.zshrc
+tsconfig.tsbuildinfo

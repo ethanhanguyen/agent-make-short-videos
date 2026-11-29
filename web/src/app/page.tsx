@@ -1,0 +1,596 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  Badge,
+  Button,
+  Collapsible,
+  Label,
+  Select,
+  Spinner,
+  TextArea,
+  TextInput,
+  Toggle,
+} from "@/components/ui";
+import { TaskCard } from "@/components/TaskCard";
+import { LANGUAGES, voicesFor } from "@/lib/voices";
+import type { GenerateTaskRequest, VideoAspect } from "@/lib/mpt";
+
+interface Health {
+  engine: { ok: boolean; url: string };
+  config: { name: string; ok: boolean; hint: string }[];
+}
+
+interface Idea {
+  subject: string;
+  angle: string;
+  heat: string;
+}
+
+const ASPECTS: { value: VideoAspect; label: string }[] = [
+  { value: "9:16", label: "9:16 · Portrait (TikTok/Reels)" },
+  { value: "16:9", label: "16:9 · Landscape (YouTube)" },
+  { value: "1:1", label: "1:1 · Square" },
+];
+
+const SOURCES = [
+  { value: "pexels", label: "Pexels (stock, free)" },
+  { value: "pixabay", label: "Pixabay (stock, free)" },
+  { value: "coverr", label: "Coverr (stock, free)" },
+];
+
+/** Rough narration duration estimate: ~3.2 chars/word → ~2.6 words/sec. */
+function estimateSeconds(script: string): number {
+  const words = script.trim().split(/\s+/).filter(Boolean).length;
+  return Math.round(words / 2.6);
+}
+
+export default function CreatePage() {
+  const [health, setHealth] = useState<Health | null>(null);
+
+  // form state
+  const [topic, setTopic] = useState("");
+  const [language, setLanguage] = useState("en");
+  const [aspect, setAspect] = useState<VideoAspect>("9:16");
+  const [videoCount, setVideoCount] = useState(1);
+  const [voice, setVoice] = useState(voicesFor("en")[0].value);
+  const [subtitles, setSubtitles] = useState(true);
+
+  // co-pilot state
+  const [script, setScript] = useState("");
+  const [scriptStatus, setScriptStatus] = useState<"none" | "loading" | "ready">("none");
+  const [terms, setTerms] = useState<string[]>([]);
+  const [termsStatus, setTermsStatus] = useState<"none" | "loading" | "ready">("none");
+
+  // enhancer / discovery
+  const [enhance, setEnhance] = useState<{
+    subjects: string[];
+    terms: string[];
+    hook: string;
+  } | null>(null);
+  const [enhancing, setEnhancing] = useState(false);
+  const [niche, setNiche] = useState("");
+  const [ideas, setIdeas] = useState<Idea[] | null>(null);
+  const [ideasAsOf, setIdeasAsOf] = useState<string>("");
+  const [discovering, setDiscovering] = useState(false);
+
+  // advanced
+  const [paragraphNumber, setParagraphNumber] = useState(1);
+  const [scriptPrompt, setScriptPrompt] = useState("");
+  const [source, setSource] = useState("pexels");
+  const [clipDuration, setClipDuration] = useState(4);
+  const [concatMode, setConcatMode] = useState<"random" | "sequential">("sequential");
+  const [fontSize, setFontSize] = useState(64);
+  const [subtitlePosition, setSubtitlePosition] = useState("two_thirds_bottom");
+  const [bgmVolume, setBgmVolume] = useState(0.2);
+
+  // tasks
+  const [tasks, setTasks] = useState<{ id: string; subject: string; aspect: string }[]>([]);
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+
+  useEffect(() => {
+    fetch("/api/mpt/health")
+      .then((r) => r.json())
+      .then(setHealth)
+      .catch(() => setHealth({ engine: { ok: false, url: "unreachable" }, config: [] }));
+  }, []);
+
+  const refreshTasks = useCallback(async () => {
+    try {
+      const r = await fetch("/api/mpt/tasks?size=20", { cache: "no-store" });
+      const json = await r.json();
+      const list = (json?.data?.tasks ?? []) as {
+        task_id: string;
+        state: number;
+        created_at?: number;
+      }[];
+      // We don't persist subjects engine-side; history shows recent tasks.
+      setTasks(
+        list
+          .filter((t) => t.state !== -1 && t.state !== 1) // active ones stay interactive
+          .map((t) => ({ id: t.task_id, subject: "Video", aspect: "" })),
+      );
+    } catch {
+      /* engine offline — banner already shows it */
+    }
+  }, []);
+
+  useEffect(() => {
+    refreshTasks();
+  }, [refreshTasks]);
+
+  const voices = useMemo(() => {
+    const list = voicesFor(language).map((v) => ({
+      value: v.value,
+      label: v.label,
+    }));
+    if (!list.some((v) => v.value === voice)) setVoice(list[0].value);
+    return list;
+  }, [language]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const runEnhance = async () => {
+    if (!topic.trim()) return;
+    setEnhancing(true);
+    setEnhance(null);
+    try {
+      const r = await fetch("/api/mpt/enhance", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ topic, language }),
+      });
+      const json = await r.json();
+      if (json.error) setSubmitError(json.error);
+      else setEnhance(json);
+    } finally {
+      setEnhancing(false);
+    }
+  };
+
+  const runDiscover = async () => {
+    if (!niche.trim()) return;
+    setDiscovering(true);
+    setIdeas(null);
+    try {
+      const r = await fetch("/api/mpt/research", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ niche }),
+      });
+      const json = await r.json();
+      if (json.error) setSubmitError(json.error);
+      else {
+        setIdeas(json.ideas);
+        setIdeasAsOf(json.asOf);
+      }
+    } finally {
+      setDiscovering(false);
+    }
+  };
+
+  const runScript = async () => {
+    if (!topic.trim()) return;
+    setScriptStatus("loading");
+    try {
+      const r = await fetch("/api/mpt/script", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          video_subject: topic,
+          video_language: language,
+          paragraph_number: paragraphNumber,
+          video_script_prompt: scriptPrompt,
+        }),
+      });
+      const json = await r.json();
+      if (json.error) {
+        setSubmitError(json.error);
+        setScriptStatus("none");
+      } else {
+        setScript(json.script);
+        setScriptStatus("ready");
+      }
+    } catch {
+      setSubmitError("script generation failed");
+      setScriptStatus("none");
+    }
+  };
+
+  const runTerms = async () => {
+    if (!script.trim()) return;
+    setTermsStatus("loading");
+    try {
+      const r = await fetch("/api/mpt/terms", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ video_subject: topic, video_script: script }),
+      });
+      const json = await r.json();
+      if (json.error) {
+        setSubmitError(json.error);
+        setTermsStatus("none");
+      } else {
+        setTerms(json.terms ?? []);
+        setTermsStatus("ready");
+      }
+    } catch {
+      setSubmitError("terms generation failed");
+      setTermsStatus("none");
+    }
+  };
+
+  const submit = async () => {
+    if (!topic.trim()) return;
+    setSubmitting(true);
+    setSubmitError(null);
+    const body: GenerateTaskRequest = {
+      video_subject: topic.trim(),
+      ...(script.trim() ? { video_script: script.trim() } : {}),
+      ...(terms.length ? { video_terms: terms } : {}),
+      video_language: language,
+      video_aspect: aspect,
+      video_count: videoCount,
+      voice_name: voice,
+      subtitle_enabled: subtitles,
+      subtitle_position: subtitlePosition,
+      font_size: fontSize,
+      bgm_volume: bgmVolume,
+      video_source: source,
+      video_clip_duration: clipDuration,
+      video_concat_mode: concatMode,
+      n_threads: 4,
+      paragraph_number: paragraphNumber,
+      ...(scriptPrompt ? { video_script_prompt: scriptPrompt } : {}),
+    };
+    try {
+      const r = await fetch("/api/mpt/generate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const json = await r.json();
+      if (!r.ok) {
+        setSubmitError(json?.error ?? "submit failed");
+        return;
+      }
+      setTasks((t) => [
+        { id: json.data.task_id, subject: topic.trim(), aspect },
+        ...t,
+      ]);
+    } catch (err) {
+      setSubmitError(err instanceof Error ? err.message : "submit failed");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const blocking = health?.config.filter((c) => !c.ok) ?? [];
+  const est = script ? estimateSeconds(script) : 0;
+
+  return (
+    <div className="mx-auto grid max-w-7xl grid-cols-1 gap-6 px-6 py-6 lg:grid-cols-[420px_1fr]">
+      {/* ── Left: create form ─────────────────────────────── */}
+      <div className="space-y-4 lg:sticky lg:top-20 lg:max-h-[calc(100vh-6rem)] lg:overflow-y-auto lg:pr-2">
+        {health && !health.engine.ok && (
+          <div className="rounded-xl border border-warn/30 bg-warn/10 px-4 py-3 text-[12px] text-warn">
+            Engine is not reachable at <code>{health.engine.url}</code>. Run{" "}
+            <code>./dev.sh</code> in the repo root. Tasks can’t start until it’s up.
+          </div>
+        )}
+        {health && health.engine.ok && blocking.length > 0 && (
+          <div className="rounded-xl border border-warn/30 bg-warn/10 px-4 py-3 text-[12px] text-warn">
+            <div className="mb-1 font-medium">Configuration gaps:</div>
+            {blocking.map((b) => (
+              <div key={b.name}>
+                • <b>{b.name}</b> — {b.hint}{" "}
+                <a href="/settings" className="underline">
+                  Fix in Settings →
+                </a>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* Discover */}
+        <div className="rounded-xl border border-border bg-surface p-4">
+          <div className="mb-2 flex items-center justify-between">
+            <span className="text-[13px] font-medium">Discover trending topics</span>
+            <Badge tone="neutral">Serper</Badge>
+          </div>
+          <div className="flex gap-2">
+            <TextInput
+              placeholder="Your niche, e.g. AI tools"
+              value={niche}
+              onChange={(e) => setNiche(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && runDiscover()}
+            />
+            <Button onClick={runDiscover} disabled={discovering || !niche.trim()}>
+              {discovering ? <Spinner /> : "Find"}
+            </Button>
+          </div>
+          {ideas && ideas.length > 0 && (
+            <div className="mt-3 space-y-1.5">
+              {ideas.map((idea, i) => (
+                <button
+                  key={i}
+                  onClick={() => setTopic(idea.subject)}
+                  className="fade-up block w-full rounded-lg border border-border bg-surface2 px-3 py-2 text-left transition-colors hover:border-accent/50"
+                >
+                  <div className="text-[13px] font-medium">{idea.subject}</div>
+                  <div className="mt-0.5 line-clamp-2 text-[11px] text-muted">
+                    {idea.angle}
+                    {idea.heat ? ` — 🔥 ${idea.heat}` : ""}
+                  </div>
+                </button>
+              ))}
+              {ideasAsOf && (
+                <div className="text-right text-[10px] text-muted/60">
+                  search signals as of {new Date(ideasAsOf).toLocaleTimeString()}
+                </div>
+              )}
+            </div>
+          )}
+          {ideas && ideas.length === 0 && (
+            <div className="mt-2 text-[11px] text-muted">
+              No ideas surfaced — try a broader niche.
+            </div>
+          )}
+        </div>
+
+        {/* Topic */}
+        <div className="rounded-xl border border-border bg-surface p-4">
+          <Label hint={`${topic.length}/500`}>Topic or keyword *</Label>
+          <TextArea
+            rows={2}
+            maxLength={500}
+            placeholder="e.g. How AI is changing everyday life"
+            value={topic}
+            onChange={(e) => setTopic(e.target.value)}
+          />
+          <div className="mt-2 flex items-center gap-2">
+            <Button variant="ghost" onClick={runEnhance} disabled={enhancing || !topic.trim()}>
+              {enhancing ? <Spinner /> : "✨"} Improve topic
+            </Button>
+          </div>
+          {enhance && (
+            <div className="mt-3 space-y-1.5">
+              {enhance.hook && (
+                <div className="rounded-lg bg-accent/10 px-3 py-2 text-[12px] text-accent">
+                  Hook: “{enhance.hook}”
+                </div>
+              )}
+              {enhance.subjects.map((s, i) => (
+                <button
+                  key={i}
+                  onClick={() => setTopic(s)}
+                  className="block w-full rounded-lg border border-border bg-surface2 px-3 py-1.5 text-left text-[12px] transition-colors hover:border-accent/50"
+                >
+                  {s}
+                </button>
+              ))}
+              {enhance.terms.length > 0 && terms.length === 0 && (
+                <button
+                  onClick={() => setTerms(enhance.terms)}
+                  className="text-[11px] text-accent underline"
+                >
+                  + use suggested footage terms ({enhance.terms.length})
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Basics */}
+        <div className="rounded-xl border border-border bg-surface p-4">
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <Label>Language</Label>
+              <Select
+                value={language}
+                onChange={setLanguage}
+                options={LANGUAGES.map((l) => ({ value: l.value, label: l.label }))}
+              />
+            </div>
+            <div>
+              <Label>Aspect</Label>
+              <Select value={aspect} onChange={(v) => setAspect(v as VideoAspect)} options={ASPECTS} />
+            </div>
+            <div>
+              <Label>Videos</Label>
+              <Select
+                value={String(videoCount)}
+                onChange={(v) => setVideoCount(Number(v))}
+                options={[1, 2, 3, 4, 5].map((n) => ({ value: String(n), label: `${n}` }))}
+              />
+            </div>
+            <div>
+              <Label>Voice</Label>
+              <Select value={voice} onChange={setVoice} options={voices} />
+            </div>
+          </div>
+          <div className="mt-2">
+            <Toggle checked={subtitles} onChange={setSubtitles} label="Burn subtitles" />
+          </div>
+        </div>
+
+        {/* Co-pilot */}
+        <div className="rounded-xl border border-border bg-surface p-4">
+          <div className="mb-2 flex items-center justify-between">
+            <span className="text-[13px] font-medium">Script co-pilot</span>
+            {script && (
+              <span className={`text-[11px] ${est > 90 ? "text-warn" : "text-ok"}`}>
+                ≈ {est}s narration{est > 90 ? " — long for a short" : ""}
+              </span>
+            )}
+          </div>
+          <TextArea
+            rows={script ? 6 : 3}
+            placeholder="Empty = engine writes the script. Click Generate to draft one, then edit before rendering."
+            value={script}
+            onChange={(e) => setScript(e.target.value)}
+          />
+          <div className="mt-2 flex flex-wrap gap-2">
+            <Button
+              variant="default"
+              onClick={runScript}
+              disabled={scriptStatus === "loading" || !topic.trim()}
+            >
+              {scriptStatus === "loading" ? <Spinner /> : "📝"} Generate script
+            </Button>
+            <Button
+              variant="ghost"
+              onClick={runTerms}
+              disabled={termsStatus === "loading" || !script.trim()}
+            >
+              {termsStatus === "loading" ? <Spinner /> : "🏷"} Footage terms
+            </Button>
+          </div>
+          {terms.length > 0 && (
+            <div className="mt-3 flex flex-wrap gap-1.5">
+              {terms.map((t, i) => (
+                <span
+                  key={i}
+                  className="group flex items-center gap-1 rounded-md bg-surface2 px-2 py-1 text-[11px] text-muted"
+                >
+                  {t}
+                  <button
+                    onClick={() => setTerms(terms.filter((_, j) => j !== i))}
+                    className="text-muted/50 transition-colors hover:text-err"
+                  >
+                    ✕
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Advanced */}
+        <Collapsible title="Advanced options">
+          <div>
+            <Label>Script paragraphs</Label>
+            <Select
+              value={String(paragraphNumber)}
+              onChange={(v) => setParagraphNumber(Number(v))}
+              options={[1, 2, 3].map((n) => ({
+                value: String(n),
+                label: `${n} (${n === 1 ? "~20s" : n === 2 ? "~40s" : "~60s"})`,
+              }))}
+            />
+          </div>
+          <div>
+            <Label hint="steers tone & style">Script prompt override</Label>
+            <TextInput
+              placeholder="e.g. punchy hooks, short sentences, no filler"
+              value={scriptPrompt}
+              onChange={(e) => setScriptPrompt(e.target.value)}
+            />
+          </div>
+          <div>
+            <Label>Material source</Label>
+            <Select
+              value={source}
+              onChange={setSource}
+              options={SOURCES.map((s) => ({ value: s.value, label: s.label }))}
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <Label hint={`${clipDuration}s`}>Clip duration</Label>
+              <TextInput
+                type="number"
+                min={1}
+                max={15}
+                value={clipDuration}
+                onChange={(e) => setClipDuration(Number(e.target.value))}
+              />
+            </div>
+            <div>
+              <Label>Concat mode</Label>
+              <Select
+                value={concatMode}
+                onChange={(v) => setConcatMode(v as "random" | "sequential")}
+                options={[
+                  { value: "sequential", label: "Sequential (narrative)" },
+                  { value: "random", label: "Random" },
+                ]}
+              />
+            </div>
+            <div>
+              <Label hint="px">Subtitle size</Label>
+              <TextInput
+                type="number"
+                min={20}
+                max={120}
+                value={fontSize}
+                onChange={(e) => setFontSize(Number(e.target.value))}
+              />
+            </div>
+            <div>
+              <Label>Subtitle position</Label>
+              <Select
+                value={subtitlePosition}
+                onChange={setSubtitlePosition}
+                options={[
+                  { value: "two_thirds_bottom", label: "2/3 bottom (thumb-safe)" },
+                  { value: "bottom", label: "Bottom" },
+                  { value: "center", label: "Center" },
+                  { value: "top", label: "Top" },
+                ]}
+              />
+            </div>
+          </div>
+          <div>
+            <Label hint={bgmVolume.toFixed(2)}>Background music volume</Label>
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.05}
+              value={bgmVolume}
+              onChange={(e) => setBgmVolume(Number(e.target.value))}
+              className="w-full accent-[var(--color-accent)]"
+            />
+          </div>
+        </Collapsible>
+
+        <Button
+          variant="primary"
+          className="w-full py-3 text-[14px]"
+          onClick={submit}
+          disabled={submitting || !topic.trim()}
+        >
+          {submitting ? <Spinner /> : "🎬"} Generate video
+        </Button>
+        {submitError && (
+          <div className="rounded-lg border border-err/30 bg-err/10 px-3 py-2 text-[12px] text-err">
+            {submitError}
+          </div>
+        )}
+      </div>
+
+      {/* ── Right: task canvas ────────────────────────────── */}
+      <div className="space-y-4">
+        {tasks.length === 0 && (
+          <div className="flex h-64 flex-col items-center justify-center rounded-xl border border-dashed border-border text-muted">
+            <div className="text-3xl">🎬</div>
+            <div className="mt-2 text-[13px]">Type a topic and hit Generate.</div>
+            <div className="text-[12px] text-muted/60">
+              Progress appears here — script, voiceover, materials, render.
+            </div>
+          </div>
+        )}
+        {tasks.map((t, i) => (
+          <TaskCard
+            key={t.id}
+            taskId={t.id}
+            subject={t.subject}
+            aspect={t.aspect}
+            autoOpen={i === 0}
+            onDeleted={() => setTasks((list) => list.filter((x) => x.id !== t.id))}
+          />
+        ))}
+      </div>
+    </div>
+  );
+}
