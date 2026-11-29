@@ -13,9 +13,11 @@ import {
   Toggle,
 } from "@/components/ui";
 import { TaskCard } from "@/components/TaskCard";
+import { ActivityPanel } from "@/components/ActivityPanel";
 import { LANGUAGES, voicesFor } from "@/lib/voices";
 import { estimateTaskCost, formatCost, type Pricing } from "@/lib/cost";
 import type { GenerateTaskRequest, VideoAspect } from "@/lib/mpt";
+import { Alert, describeHelperError } from "@/components/ui";
 
 interface Health {
   engine: { ok: boolean; url: string; model?: string };
@@ -63,8 +65,10 @@ export default function CreatePage() {
   // co-pilot state
   const [script, setScript] = useState("");
   const [scriptStatus, setScriptStatus] = useState<"none" | "loading" | "ready">("none");
+  const [scriptError, setScriptError] = useState<string | null>(null);
   const [terms, setTerms] = useState<string[]>([]);
   const [termsStatus, setTermsStatus] = useState<"none" | "loading" | "ready">("none");
+  const [termsError, setTermsError] = useState<string | null>(null);
 
   // enhancer / discovery
   const [enhance, setEnhance] = useState<{
@@ -72,11 +76,14 @@ export default function CreatePage() {
     terms: string[];
     hook: string;
   } | null>(null);
+  const [enhanceError, setEnhanceError] = useState<string | null>(null);
   const [enhancing, setEnhancing] = useState(false);
   const [niche, setNiche] = useState("");
   const [ideas, setIdeas] = useState<Idea[] | null>(null);
   const [ideasAsOf, setIdeasAsOf] = useState<string>("");
   const [discovering, setDiscovering] = useState(false);
+  const [discoverError, setDiscoverError] = useState<string | null>(null);
+  const [serperOk, setSerperOk] = useState<boolean | null>(null);
 
   // advanced
   const [paragraphNumber, setParagraphNumber] = useState(1);
@@ -104,6 +111,10 @@ export default function CreatePage() {
       .then((r) => r.json())
       .then((j) => j.pricing && setPricing(j.pricing))
       .catch(() => undefined);
+    fetch("/api/mpt/config")
+      .then((r) => r.json())
+      .then((j) => setSerperOk(Boolean(j?.webui?.serper_api_key)))
+      .catch(() => setSerperOk(null));
   }, []);
 
   const refreshTasks = useCallback(async () => {
@@ -143,6 +154,7 @@ export default function CreatePage() {
     if (!topic.trim()) return;
     setEnhancing(true);
     setEnhance(null);
+    setEnhanceError(null);
     try {
       const r = await fetch("/api/mpt/enhance", {
         method: "POST",
@@ -150,8 +162,10 @@ export default function CreatePage() {
         body: JSON.stringify({ topic, language }),
       });
       const json = await r.json();
-      if (json.error) setSubmitError(json.error);
+      if (json.error) setEnhanceError(json.error);
       else setEnhance(json);
+    } catch (err) {
+      setEnhanceError(err instanceof Error ? err.message : "network error");
     } finally {
       setEnhancing(false);
     }
@@ -161,6 +175,7 @@ export default function CreatePage() {
     if (!niche.trim()) return;
     setDiscovering(true);
     setIdeas(null);
+    setDiscoverError(null);
     try {
       const r = await fetch("/api/mpt/research", {
         method: "POST",
@@ -168,11 +183,16 @@ export default function CreatePage() {
         body: JSON.stringify({ niche }),
       });
       const json = await r.json();
-      if (json.error) setSubmitError(json.error);
-      else {
+      if (json.error) {
+        setDiscoverError(json.error);
+        if (json.code === "serper_not_configured") setSerperOk(false);
+      } else {
         setIdeas(json.ideas);
         setIdeasAsOf(json.asOf);
+        setSerperOk(true);
       }
+    } catch (err) {
+      setDiscoverError(err instanceof Error ? err.message : "network error");
     } finally {
       setDiscovering(false);
     }
@@ -181,6 +201,7 @@ export default function CreatePage() {
   const runScript = async () => {
     if (!topic.trim()) return;
     setScriptStatus("loading");
+    setScriptError(null);
     try {
       const r = await fetch("/api/mpt/script", {
         method: "POST",
@@ -194,14 +215,14 @@ export default function CreatePage() {
       });
       const json = await r.json();
       if (json.error) {
-        setSubmitError(json.error);
+        setScriptError(json.error);
         setScriptStatus("none");
       } else {
         setScript(json.script);
         setScriptStatus("ready");
       }
-    } catch {
-      setSubmitError("script generation failed");
+    } catch (err) {
+      setScriptError(err instanceof Error ? err.message : "network error");
       setScriptStatus("none");
     }
   };
@@ -209,6 +230,7 @@ export default function CreatePage() {
   const runTerms = async () => {
     if (!script.trim()) return;
     setTermsStatus("loading");
+    setTermsError(null);
     try {
       const r = await fetch("/api/mpt/terms", {
         method: "POST",
@@ -217,14 +239,14 @@ export default function CreatePage() {
       });
       const json = await r.json();
       if (json.error) {
-        setSubmitError(json.error);
+        setTermsError(json.error);
         setTermsStatus("none");
       } else {
         setTerms(json.terms ?? []);
         setTermsStatus("ready");
       }
-    } catch {
-      setSubmitError("terms generation failed");
+    } catch (err) {
+      setTermsError(err instanceof Error ? err.message : "network error");
       setTermsStatus("none");
     }
   };
@@ -329,8 +351,15 @@ export default function CreatePage() {
         <div className="rounded-xl border border-border bg-surface p-4">
           <div className="mb-2 flex items-center justify-between">
             <span className="text-[13px] font-medium">Discover trending topics</span>
-            <Badge tone="neutral">Serper</Badge>
+            <Badge tone={serperOk === false ? "warn" : "neutral"}>
+              {serperOk === false ? "Serper key missing" : "Serper"}
+            </Badge>
           </div>
+          {serperOk === false && (
+            <Alert tone="warn" action={{ label: "Fix in Settings", href: "/settings" }} className="mb-2">
+              Topic discovery needs a free Serper API key (2,500 free queries at serper.dev).
+            </Alert>
+          )}
           <div className="flex gap-2">
             <TextInput
               placeholder="Your niche, e.g. AI tools"
@@ -342,6 +371,15 @@ export default function CreatePage() {
               {discovering ? <Spinner /> : "Find"}
             </Button>
           </div>
+          {discoverError && (
+            <Alert
+              tone="error"
+              className="mt-2"
+              action={discoverError.includes("Serper") ? { label: "Fix in Settings", href: "/settings" } : undefined}
+            >
+              {describeHelperError(discoverError).message}
+            </Alert>
+          )}
           {ideas && ideas.length > 0 && (
             <div className="mt-3 space-y-1.5">
               {ideas.map((idea, i) => (
@@ -386,6 +424,15 @@ export default function CreatePage() {
               {enhancing ? <Spinner /> : "✨"} Improve topic
             </Button>
           </div>
+          {enhanceError && (
+            <Alert
+              tone="error"
+              className="mt-2"
+              action={enhanceError.includes("LLM") ? { label: "Fix in Settings", href: "/settings" } : undefined}
+            >
+              {describeHelperError(enhanceError).message}
+            </Alert>
+          )}
           {enhance && (
             <div className="mt-3 space-y-1.5">
               {enhance.hook && (
@@ -491,6 +538,24 @@ export default function CreatePage() {
               {termsStatus === "loading" ? <Spinner /> : "🏷"} Footage terms
             </Button>
           </div>
+          {scriptError && (
+            <Alert
+              tone="error"
+              className="mt-2"
+              action={scriptError.includes("LLM") ? { label: "Fix in Settings", href: "/settings" } : undefined}
+            >
+              {describeHelperError(scriptError).message}
+            </Alert>
+          )}
+          {termsError && (
+            <Alert
+              tone="error"
+              className="mt-2"
+              action={termsError.includes("LLM") ? { label: "Fix in Settings", href: "/settings" } : undefined}
+            >
+              {describeHelperError(termsError).message}
+            </Alert>
+          )}
           {terms.length > 0 && (
             <div className="mt-3 flex flex-wrap gap-1.5">
               {terms.map((t, i) => (
@@ -620,14 +685,15 @@ export default function CreatePage() {
           </div>
         )}
         {submitError && (
-          <div className="rounded-lg border border-err/30 bg-err/10 px-3 py-2 text-[12px] text-err">
-            {submitError}
-          </div>
+          <Alert tone="error" className="mt-2">
+            {describeHelperError(submitError).message}
+          </Alert>
         )}
       </div>
 
       {/* ── Right: task canvas ────────────────────────────── */}
       <div className="space-y-4">
+        <ActivityPanel />
         {tasks.length === 0 && (
           <div className="flex h-64 flex-col items-center justify-center rounded-xl border border-dashed border-border text-muted">
             <div className="text-3xl">🎬</div>

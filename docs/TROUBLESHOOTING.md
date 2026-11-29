@@ -8,6 +8,7 @@
 | Port 8080/8081 already in use | `lsof -nP -iTCP:8081 -sTCP:LISTEN` | `setup.sh` picks a free port at seed time; if it collides later, change `listen_port` + `MPT_API_URL` together |
 | `./dev.sh` exits immediately | see its stdout | one service failed to start; the engine log is at `/tmp/mpt-engine.log` |
 | Settings saved but behavior unchanged | — | the engine reads config.toml at startup: restart `./dev.sh` |
+| Discover / helper button does nothing | open the **Flow status** panel (right column) | inline error names the cause; "Serper key missing" → paste a serper.dev key in Settings |
 
 ## Configuration
 

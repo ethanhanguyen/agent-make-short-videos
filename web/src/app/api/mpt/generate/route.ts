@@ -3,13 +3,17 @@ import { mpt } from "@/lib/mpt";
 import { readPricing, record } from "@/lib/costServer";
 import { estimateTaskCost, formatCost } from "@/lib/cost";
 import { resolveLlmEndpoint } from "@/lib/config";
+import { logActivity } from "@/lib/activity";
 
 export const dynamic = "force-dynamic";
 
 /** Submit a video generation task. Body: GenerateTaskRequest (validated subset). */
 export async function POST(req: NextRequest) {
+  const started = Date.now();
+  let subject = "";
   try {
     const body = await req.json();
+    subject = String(body?.video_subject ?? "");
     if (!body?.video_subject || typeof body.video_subject !== "string") {
       return NextResponse.json({ error: "video_subject is required" }, { status: 400 });
     }
@@ -51,6 +55,14 @@ export async function POST(req: NextRequest) {
     }).catch(() => undefined);
 
     const result = await mpt.submitTask(params);
+    const taskId = (result as { data?: { task_id?: string } })?.data?.task_id;
+    await logActivity({
+      kind: "generate",
+      input: subject.slice(0, 120),
+      ok: true,
+      ms: Date.now() - started,
+      meta: { task_id: taskId ?? "", videos: video_count, est_cost: est.total },
+    });
     return NextResponse.json({
       ...result,
       est_cost: est.total,
@@ -59,6 +71,7 @@ export async function POST(req: NextRequest) {
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : "engine request failed";
+    await logActivity({ kind: "generate", input: subject.slice(0, 120), ok: false, ms: Date.now() - started, error: message });
     const status = /queue is full/i.test(message) ? 429 : 502;
     return NextResponse.json({ error: message }, { status });
   }

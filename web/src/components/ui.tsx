@@ -192,3 +192,65 @@ export function Spinner({ className = "" }: { className?: string }) {
     />
   );
 }
+
+/** Inline alert with tone semantics. `action` renders a link-style fix hint. */
+export function Alert({
+  tone = "info",
+  children,
+  action,
+  className = "",
+}: {
+  tone?: "error" | "warn" | "info" | "ok";
+  children: ReactNode;
+  action?: { label: string; href: string };
+  className?: string;
+}) {
+  const styles = {
+    error: "border-err/30 bg-err/10 text-err",
+    warn: "border-warn/30 bg-warn/10 text-warn",
+    info: "border-accent/30 bg-accent/10 text-accent",
+    ok: "border-ok/30 bg-ok/10 text-ok",
+  }[tone];
+  const icon = { error: "✕", warn: "⚠", info: "ℹ", ok: "✓" }[tone];
+  return (
+    <div
+      role={tone === "error" ? "alert" : "status"}
+      className={`flex items-start gap-2 rounded-lg border px-3 py-2 text-[12px] leading-relaxed ${styles} ${className}`}
+    >
+      <span className="mt-px shrink-0">{icon}</span>
+      <div className="min-w-0 flex-1">
+        {children}
+        {action && (
+          <>
+            {" "}
+            <a href={action.href} className="whitespace-nowrap underline">
+              {action.label} →
+            </a>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** Human message + fix action for known helper errors. */
+export function describeHelperError(error: string): {
+  message: string;
+  action?: { label: string; href: string };
+} {
+  if (error.includes("Serper API key not configured"))
+    return {
+      message: "Topic discovery needs a Serper API key (free at serper.dev).",
+      action: { label: "Fix in Settings", href: "/settings" },
+    };
+  if (error.includes("LLM is not configured"))
+    return {
+      message: "This step needs an LLM: add a provider key + model id.",
+      action: { label: "Fix in Settings", href: "/settings" },
+    };
+  if (error.includes("fetch failed") || error.toLowerCase().includes("network"))
+    return {
+      message: "Network error — is the engine running? Run ./dev.sh in the repo root.",
+    };
+  return { message: error };
+}

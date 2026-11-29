@@ -18,3 +18,7 @@ tsconfig.tsbuildinfo
 
 # Cost ledger (local only)
 web/data/
+
+# Activity log (local only)
+.activity.jsonl
+web/.activity.jsonl

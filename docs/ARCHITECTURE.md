@@ -63,6 +63,16 @@ artifacts), `-1` failed (`failed_stage` + `error` shown). A `410` from our proxy
 means the engine lost the record (restart with in-memory state) — the card
 switches to a "record lost" state instead of polling forever.
 
+**Helper flows are logged and observable.** Every helper route
+(`research`, `enhance`, `script`, `terms`, `generate`) appends one JSON line
+per call to `web/.activity.jsonl` (gitignored, auto-trimmed at 512 KB) via
+`lib/activity.ts` — kind, trimmed input, duration, outcome, error. The UI's
+"Flow status" panel (`components/ActivityPanel.tsx`) reads it back through
+`GET /api/mpt/activity` (last 50, newest first) and also offers an engine-log
+tab backed by `GET /api/mpt/engine-logs` (tails `/tmp/mpt-engine.log`,
+last 100 lines). Errors surface inline per card with a fix action
+(`Alert` + `describeHelperError`), not in a single bottom banner.
+
 ## Failure-mode matrix
 
 | # | Failure | Detection | Behavior |
@@ -76,5 +86,5 @@ switches to a "record lost" state instead of polling forever.
 | 7 | Whisper memory/model surprise | subtitle provider setting | default `edge` (free, local); whisper opt-in with warning |
 | 8 | Script in wrong language / too long | co-pilot duration estimate + edit gate | fix before render, not after |
 | 9 | Cost accidents on AI-generation sources | settings gate | paid sources are never defaults; stock sources are |
-| 10 | Serper absent/down | graceful degradation | Discover hidden; LLM-only fallback; core flow unaffected |
+| 10 | Serper absent/down | graceful degradation | Discover shows a "Serper key missing" warning + Settings link; core flow unaffected |
 | 11 | Engine upstream drift | engine pinned to a release tag | bump deliberately; proxy types mirror the pinned schema |
