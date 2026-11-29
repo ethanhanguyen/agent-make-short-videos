@@ -154,6 +154,9 @@ export const FOOTAGE_PROBE_TIMEOUT_MS = 10_000;
 /** Coverr returns no total count — only a hits array capped by page_size.
  *  A handful of hits is enough to distinguish "has clips" from "empty". */
 export const FOOTAGE_PROBE_COVERR_PAGE_SIZE = 6;
+/** Pixabay's per_page valid range starts at 3 (API returns HTTP 400 below
+ *  it) — the probe must respect the provider's own floor. */
+export const FOOTAGE_PROBE_PIXABAY_PER_PAGE = 3;
 
 /** Human labels for stock material sources (preflight + error hints). */
 export const SOURCE_LABELS: Record<string, string> = {

@@ -8,6 +8,7 @@
 import {
   FOOTAGE_PROBE_COVERR_PAGE_SIZE,
   FOOTAGE_PROBE_PER_PAGE,
+  FOOTAGE_PROBE_PIXABAY_PER_PAGE,
   FOOTAGE_PROBE_TIMEOUT_MS,
 } from "./constants";
 import type { FootageState } from "./discovery";
@@ -66,9 +67,10 @@ export async function probeSource(
     url = `${PEXELS_VIDEO_SEARCH_URL}?query=${encodeURIComponent(term)}&per_page=${FOOTAGE_PROBE_PER_PAGE}${orientation ? `&orientation=${orientation}` : ""}`;
     init.headers = { Authorization: apiKey };
   } else if (source === "pixabay") {
-    // Engine parity: key as query param (material.py:548). Note: pixabay may
-    // answer with a Cloudflare challenge — non-JSON throws, caller degrades.
-    url = `${PIXABAY_VIDEOS_URL}?key=${encodeURIComponent(apiKey)}&q=${encodeURIComponent(term)}&per_page=${FOOTAGE_PROBE_PER_PAGE}`;
+    // Engine parity: key as query param (material.py:548). per_page ≥ 3 is
+    // the provider's own floor (HTTP 400 below it). Note: pixabay may answer
+    // with a Cloudflare challenge — non-JSON throws, caller degrades.
+    url = `${PIXABAY_VIDEOS_URL}?key=${encodeURIComponent(apiKey)}&q=${encodeURIComponent(term)}&per_page=${FOOTAGE_PROBE_PIXABAY_PER_PAGE}`;
   } else {
     const filter = aspect === "9:16" ? "&filter=is_vertical:true" : aspect === "16:9" ? "&filter=is_vertical:false" : "";
     url = `${COVERR_VIDEOS_URL}?query=${encodeURIComponent(term)}&page_size=${FOOTAGE_PROBE_COVERR_PAGE_SIZE}&urls=true&sort=popular${filter}`;
