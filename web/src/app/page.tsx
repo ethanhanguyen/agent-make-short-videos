@@ -7,6 +7,7 @@ import {
   Select,
   Spinner,
   StepAccordion,
+  StepContinue,
   TextArea,
   TextInput,
   Toggle,
@@ -24,8 +25,10 @@ import {
   CREATE_GRID_RENDERING,
   DEFAULT_VOICE_RATE,
   DEFAULT_MATCH_MATERIALS_TO_SCRIPT,
+  DISCOVERY_CARD_STALE_HOURS,
   DISCOVERY_EVIDENCE_MAX_CHARS,
   DISCOVERY_EVIDENCE_MAX_TITLES,
+  ENGINE_MAX_SCRIPT_PROMPT_CHARS,
   MAX_PARAGRAPH_OPTION,
   MAX_TERMS_UI,
   SOURCE_LABELS,
@@ -44,6 +47,15 @@ import {
   VARIANT_HINTS,
 } from "@/lib/scriptPrompts";
 import { checkNarrativeScript, countParagraphs } from "@/lib/scriptCheck";
+import {
+  hashText,
+  hoursSince,
+  relativeAge,
+  snapshotCopilotInputs,
+  stalenessIssues,
+  type CopilotInputs,
+  type CopilotProvenance,
+} from "@/lib/provenance";
 import { scanScriptSafety, type SafetyScan } from "@/lib/scriptSafety";
 import type { ScriptAudit } from "@/lib/audit";
 import { DiscoverPanel } from "@/components/DiscoverPanel";
@@ -132,6 +144,25 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
   const [editingTermValue, setEditingTermValue] = useState("");
   const [newTermValue, setNewTermValue] = useState("");
 
+  // Provenance: which inputs produced the current co-pilot artifacts
+  // (script + terms + variants). Compared live against page state so a topic
+  // / context / settings change can never leave the script silently stale —
+  // the user sees exactly what drifted (lib/provenance.ts).
+  const [copilotProvenance, setCopilotProvenance] = useState<CopilotProvenance | null>(null);
+  // True once the script text was touched by hand (generation, variant
+  // promotion and hook inserts reset it) — drives the overwrite guard.
+  const [scriptEdited, setScriptEdited] = useState(false);
+  const [confirmReplaceScript, setConfirmReplaceScript] = useState(false);
+  // Last generation's prompt audit (what rode along to the engine, what the
+  // 2000-char budget dropped) — surfaced in the co-pilot so budget drops are
+  // never silent.
+  const [promptAudit, setPromptAudit] = useState<{
+    prompt_chars: number;
+    context_hint_chars: number;
+    dropped_blocks: string[];
+    hard_clamped: boolean;
+  } | null>(null);
+
   // Voice preview: one <audio> element driven imperatively; blobs cached
   // client-side per (voice, rate, text) so repeat clicks are instant.
   const [previewState, setPreviewState] = useState<"idle" | "loading" | "playing" | "error">("idle");
@@ -208,6 +239,10 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
   // text the idea last wrote into the field (its subject, or an enhance
   // variant picked from its evidence).
   const [appliedIdea, setAppliedIdea] = useState<ScoredIdea | null>(null);
+  // When the discovery run that produced the applied idea happened (ISO
+  // string from the discover results) — drives the card's age hint so a
+  // "2-day-old story" can visibly age out of its own why-now framing.
+  const [appliedAsOf, setAppliedAsOf] = useState("");
   const topicAnchorRef = useRef<string | null>(null);
   // Topic + applied idea survive a reload as one consistent pair. The save
   // effect waits for hydration so it never overwrites the stored pair with
@@ -217,9 +252,14 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
     try {
       const raw = localStorage.getItem(TOPIC_STATE_KEY);
       if (raw) {
-        const saved = JSON.parse(raw) as { topic?: string; appliedIdea?: ScoredIdea | null };
+        const saved = JSON.parse(raw) as {
+          topic?: string;
+          appliedIdea?: ScoredIdea | null;
+          appliedAsOf?: string;
+        };
         if (typeof saved.topic === "string") setTopic(saved.topic);
         if (saved.appliedIdea) setAppliedIdea(saved.appliedIdea);
+        if (typeof saved.appliedAsOf === "string") setAppliedAsOf(saved.appliedAsOf);
         // The restored field text becomes the anchor so the card survives
         // edits that keep it.
         topicAnchorRef.current =
@@ -235,11 +275,14 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
   useEffect(() => {
     if (!topicHydrated) return;
     try {
-      localStorage.setItem(TOPIC_STATE_KEY, JSON.stringify({ topic, appliedIdea }));
+      localStorage.setItem(
+        TOPIC_STATE_KEY,
+        JSON.stringify({ topic, appliedIdea, appliedAsOf }),
+      );
     } catch {
       // Private mode / quota — topic stays in memory for this session.
     }
-  }, [topicHydrated, topic, appliedIdea]);
+  }, [topicHydrated, topic, appliedIdea, appliedAsOf]);
   // User prompt add-ons (co-pilot section): a not-to-do list and opt-in
   // quality bars, composed with the Advanced override into one user block.
   const [avoid, setAvoid] = useState("");
@@ -249,6 +292,35 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
   const [openStep, setOpenStep] = useState<CreateStep | null>("discover");
   const toggleStep = (step: CreateStep) =>
     setOpenStep((cur) => (cur === step ? null : step));
+
+  /** Client-side flow telemetry (step confirms, staleness accepts, overwrite
+   *  confirms) — posts to /api/mpt/activity so the server-side log carries
+   *  the same "no silent state change" trail as the API routes. Best effort:
+   *  a telemetry failure warns to the console, never blocks the UI. */
+  const flowLog = useCallback((action: string, input: string, detail: string) => {
+    fetch("/api/mpt/activity", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action, input: input.slice(0, 120), detail }),
+    }).catch((err) => console.warn("[flow] activity log failed:", err));
+  }, []);
+
+  /** Explicit step advance: open the next step and scroll its header into
+   *  view after paint. The collapse/expand motion itself is the accordion's
+   *  CSS grid-rows transition (ui.tsx). */
+  const advanceTo = useCallback(
+    (next: CreateStep, from: CreateStep) => {
+      setOpenStep(next);
+      flowLog("step_confirm", topic, `from:${from} to:${next}`);
+      requestAnimationFrame(() => {
+        const el = document.querySelector<HTMLElement>(`[data-step="${next}"]`);
+        if (el && typeof el.scrollIntoView === "function") {
+          el.scrollIntoView({ behavior: "smooth", block: "start" });
+        }
+      });
+    },
+    [flowLog, topic],
+  );
 
   // Task phases reported by TaskCard (single source: the card's own poll).
   const [taskPhases, setTaskPhases] = useState<Record<string, TaskPhase>>({});
@@ -378,6 +450,21 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
         if (e.script) {
           setScript(e.script);
           setScriptStatus("ready");
+          // Reedit provenance: staleness checks tolerate the snapshot's
+          // unknowns (the task index stores only script/terms/voice/
+          // language) — the user explicitly chose this task to edit.
+          setCopilotProvenance({
+            topic: e.subject ?? "",
+            appliedKeyword: null,
+            appliedSubject: null,
+            evidenceTitles: [],
+            language: e.language ?? "",
+            scriptMode: "narrative",
+            paragraphNumber: 0,
+            promptHash: "",
+            at: Date.now(),
+            source: "reedit",
+          });
         }
         if (Array.isArray(e.terms) && e.terms.length > 0) {
           setTerms(e.terms);
@@ -429,11 +516,22 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
     }
   };
 
-  const runScript = async () => {
+  const runScript = async (force = false) => {
     if (!topic.trim()) return;
+    // Overwrite guard (mirrors runTerms' terms guard): a hand-edited script
+    // or curated terms are work — regeneration must never clobber them
+    // silently. `force` comes from the inline confirmation.
+    if (!force && (scriptEdited || termsEdited) && !confirmReplaceScript) {
+      setConfirmReplaceScript(true);
+      return;
+    }
+    setConfirmReplaceScript(false);
     setScriptStatus("loading");
     setScriptError(null);
     const contextHint = buildContextHint(appliedIdea);
+    // Snapshot BEFORE the await: these are the inputs the LLM actually saw,
+    // even if the user edits something while the request is in flight.
+    const provenance = snapshotCopilotInputs(liveInputs, "generate");
     try {
       const r = await fetch("/api/mpt/script", {
         method: "POST",
@@ -456,9 +554,19 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
       } else {
         setScript(json.script);
         setScriptStatus("ready");
+        setScriptEdited(false);
         setAudit(json.audit ?? null);
         setFactWarnings(json.factWarnings ?? []);
         setGroundingSourceCount(json.sources?.length ?? 0);
+        setCopilotProvenance(provenance);
+        // Prompt audit from the server's own composition — the UI renders
+        // it so budget drops are visible, not log-only.
+        setPromptAudit({
+          prompt_chars: json.prompt_chars ?? 0,
+          context_hint_chars: json.context_hint_chars ?? 0,
+          dropped_blocks: json.dropped_blocks ?? [],
+          hard_clamped: json.hard_clamped === true,
+        });
       }
     } catch (err) {
       setScriptError(err instanceof Error ? err.message : "network error");
@@ -483,6 +591,9 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           video_subject: topic,
+          // The applied idea's searchable keyword produces better stock
+          // searches than the hook sentence (discovery.ts:30 contract).
+          ...(appliedIdea ? { keyword: appliedIdea.idea.keyword } : {}),
           video_script: script,
           match_materials_to_script: matchScript,
           per_paragraph: beatTerms,
@@ -571,6 +682,9 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
     setVariantsLoading(true);
     setVariantsError(null);
     const contextHint = buildContextHint(appliedIdea);
+    // Same provenance contract as the single-script path: one snapshot covers
+    // the whole run (every variant shares these inputs by construction).
+    const provenance = snapshotCopilotInputs(liveInputs, "variant");
     setVariants(
       VARIANT_HINTS.map((v) => ({
         id: v.id,
@@ -602,12 +716,20 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
           }).then(async (r) => {
             const j = await r.json();
             if (j.error) throw new Error(j.error);
-            return j as { script: string; issues: string[] };
+            return j as {
+              script: string;
+              issues: string[];
+              prompt_chars?: number;
+              context_hint_chars?: number;
+              dropped_blocks?: string[];
+              hard_clamped?: boolean;
+            };
           }),
         ),
       );
       // Terms per successful variant, also in parallel (beat-aligned, one per
-      // paragraph — the same judgment data the single path shows).
+      // paragraph — the same judgment data the single path shows). The
+      // applied idea's keyword anchors the search, same as the single path.
       const termResults = await Promise.allSettled(
         scriptResults.map((sr) =>
           sr.status !== "fulfilled"
@@ -617,6 +739,7 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
                   video_subject: topic,
+                  ...(appliedIdea ? { keyword: appliedIdea.idea.keyword } : {}),
                   video_script: sr.value.script,
                   match_materials_to_script: matchScript,
                   per_paragraph: beatTerms,
@@ -650,6 +773,18 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
         };
       });
       setVariants(next);
+      // The run's artifacts (any variant) share this provenance; the prompt
+      // audit comes from the first successful script response.
+      setCopilotProvenance(provenance);
+      const firstOk = scriptResults.find((sr) => sr.status === "fulfilled");
+      if (firstOk && firstOk.status === "fulfilled") {
+        setPromptAudit({
+          prompt_chars: firstOk.value.prompt_chars ?? 0,
+          context_hint_chars: firstOk.value.context_hint_chars ?? 0,
+          dropped_blocks: firstOk.value.dropped_blocks ?? [],
+          hard_clamped: firstOk.value.hard_clamped === true,
+        });
+      }
       if (next.every((v) => v.error)) {
         setVariantsError(next[0]?.error ?? "variant generation failed");
       }
@@ -667,10 +802,18 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
     setScript(v.script);
     setTerms(v.terms);
     setTermsEdited(false);
+    setScriptEdited(false);
     setConfirmReplaceTerms(false);
     setActiveVariant("custom");
     setScriptStatus("ready");
     setTermsStatus(v.terms.length ? "ready" : "none");
+    // The promoted variant carries the run's provenance — staleness checks
+    // treat it exactly like a single-path generation (same inputs).
+    setCopilotProvenance(
+      copilotProvenance?.source === "variant"
+        ? copilotProvenance
+        : snapshotCopilotInputs(liveInputs, "variant"),
+    );
     // Variant scripts carry no per-variant audit/fact trail — clear the
     // generation-scoped safety state so the panel never shows stale verdicts.
     setAudit(null);
@@ -696,6 +839,7 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
 
   const submit = async () => {
     if (!topic.trim()) return;
+    const submitContextHint = buildContextHint(appliedIdea);
     // Client-side safety pre-check for instant feedback — the server
     // re-scans and enforces this anyway (400), but a blocked render after
     // the cost estimate is the worse failure order.
@@ -731,6 +875,12 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
       paragraph_number: paragraphNumber,
       reedit: reediting,
       ...(composedUserPrompt ? { video_script_prompt: composedUserPrompt } : {}),
+      // Discovery carry-through: when no script is supplied the ENGINE writes
+      // one, and it reads video_script_prompt only in that case
+      // (app/services/task.py:373-379) — so this is the only way the
+      // why-now framing reaches the engine-written path. With a script
+      // supplied the field is inert.
+      ...(submitContextHint ? { context_hint: submitContextHint } : {}),
     };
     try {
       const r = await fetch("/api/mpt/generate", {
@@ -769,6 +919,35 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
     [scriptPrompt, avoid, criteria],
   );
   const promptOverBudget = composedUserPrompt.length > USER_PROMPT_BUDGET_CHARS;
+
+  // Live co-pilot inputs + staleness: the single source of truth for "does
+  // the script still match what the user is looking at". voiceRate and
+  // groundContext are deliberately not staleness keys — see
+  // lib/provenance.ts for the reasoning.
+  const liveInputs = useMemo(
+    () =>
+      ({
+        topic,
+        appliedKeyword: appliedIdea?.idea.keyword ?? null,
+        appliedSubject: appliedIdea?.idea.subject ?? null,
+        evidenceTitles: appliedIdea?.evidence.news ?? [],
+        language,
+        scriptMode,
+        paragraphNumber,
+        promptHash: hashText(composedUserPrompt),
+      }) satisfies CopilotInputs,
+    [topic, appliedIdea, language, scriptMode, paragraphNumber, composedUserPrompt],
+  );
+  // Freshness verdict for the co-pilot artifacts; empty while there is
+  // nothing generated yet (or the artifact came from an explicit
+  // "Edit & re-render" task, whose provenance the user chose).
+  const staleness = useMemo(
+    () =>
+      copilotProvenance && script.trim()
+        ? stalenessIssues(liveInputs, copilotProvenance)
+        : [],
+    [liveInputs, copilotProvenance, script],
+  );
 
   // Any task currently rendering → the form collapses to a sidebar (P6 grid).
   const anyTaskRunning = useMemo(
@@ -868,16 +1047,17 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
             appliedKeyword={appliedIdea?.idea.keyword ?? null}
             source={source}
             aspect={aspect}
-            onApply={(scored) => {
+            onApply={(scored, asOf) => {
               // The chosen subject (the title the user actually picked)
               // becomes the topic — it's what the script writer wants as
               // video_subject. The searchable keyword stays on the applied
               // idea and anchors footage terms instead. Applying enables web
               // grounding (the user can untoggle) and advances to the next
-              // step.
+              // step. The run's asOf rides along so the card can age honestly.
               setTopic(scored.idea.subject);
               topicAnchorRef.current = scored.idea.subject;
               setAppliedIdea(scored);
+              setAppliedAsOf(asOf);
               setGroundContext(true);
               setOpenStep("topic");
             }}
@@ -912,12 +1092,38 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
                     {" · "}footage: {appliedIdea.footageClips} clip
                     {appliedIdea.footageClips === 1 ? "" : "s"}
                   </p>
+                  {/* Time freshness: an applied idea is a snapshot of a
+                      discovery run — past the card-stale window it visibly
+                      ages and points back to Discover instead of silently
+                      drifting out of date. */}
+                  {(() => {
+                    const age = appliedAsOf ? hoursSince(appliedAsOf, Date.now()) : null;
+                    if (age === null) return null;
+                    return (
+                      <p className="mt-0.5 text-[11px] text-muted">
+                        discovered {relativeAge(appliedAsOf, Date.now()) ?? "unknown time ago"}
+                        {age > DISCOVERY_CARD_STALE_HOURS && (
+                          <>
+                            {" · "}
+                            <button
+                              type="button"
+                              onClick={() => setOpenStep("discover")}
+                              className="text-warn underline underline-offset-2"
+                            >
+                              stale — re-run Discover
+                            </button>
+                          </>
+                        )}
+                      </p>
+                    );
+                  })()}
                 </div>
                 <button
                   type="button"
                   aria-label="Detach discovery context"
                   onClick={() => {
                     setAppliedIdea(null);
+                    setAppliedAsOf("");
                     topicAnchorRef.current = null;
                   }}
                   className="shrink-0 text-muted transition-opacity hover:opacity-70"
@@ -936,9 +1142,12 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
                   <button
                     type="button"
                     disabled={inScript}
-                    onClick={() =>
-                      setScript((prev) => (prev.trim() ? `${hook}\n\n${prev}` : hook))
-                    }
+                    onClick={() => {
+                      // A hook insert is a hand edit — it arms the overwrite
+                      // guard for the next regeneration.
+                      setScriptEdited(true);
+                      setScript((prev) => (prev.trim() ? `${hook}\n\n${prev}` : hook));
+                    }}
                     className="mt-1.5 text-[11px] text-accent underline underline-offset-2 disabled:text-muted disabled:no-underline"
                   >
                     {inScript ? "hook already in script" : "↓ insert as opening line"}
@@ -962,6 +1171,7 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
               const anchor = topicAnchorRef.current;
               if (appliedIdea && (!anchor || !next.toLowerCase().includes(anchor.toLowerCase()))) {
                 setAppliedIdea(null);
+                setAppliedAsOf("");
               }
             }}
           />
@@ -970,6 +1180,14 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
               {enhancing ? <Spinner /> : "✨"} Improve topic
             </Button>
           </div>
+          {/* Explicit step commit: validates, snapshots provenance (the
+              generation buttons read live state anyway) and advances with the
+              collapse+expand accordion motion. */}
+          <StepContinue
+            label="Confirm topic →"
+            disabled={!topic.trim()}
+            onClick={() => advanceTo("basics", "topic")}
+          />
           {enhanceError && (
             <Alert
               tone="error"
@@ -985,11 +1203,14 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
                 <div className="rounded-lg bg-accent/10 px-3 py-2 text-[12px] text-accent">
                   Hook: “{enhance.hook}”
                   <button
-                    onClick={() =>
+                    onClick={() => {
+                      // Hand edit — arms the overwrite guard, same as the
+                      // discovery hook insert.
+                      setScriptEdited(true);
                       setScript((prev) =>
                         prev.trim() ? `${enhance.hook}\n\n${prev}` : (enhance.hook ?? ""),
-                      )
-                    }
+                      );
+                    }}
                     className="ml-2 underline transition-opacity hover:opacity-80"
                   >
                     insert into script
@@ -1095,6 +1316,7 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
               className="w-full accent-[var(--color-accent)]"
             />
           </div>
+          <StepContinue label="Confirm setup →" onClick={() => advanceTo("copilot", "basics")} />
         </StepAccordion>
 
         {/* Step 4 — Script co-pilot (✓ once a script exists) */}
@@ -1108,6 +1330,40 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
           {editNotice && (
             <Alert tone="info" className="mb-3">
               {editNotice}
+            </Alert>
+          )}
+          {/* Freshness banner: the co-pilot artifacts were generated for a
+              different topic/context/settings than the user is looking at
+              now. The issues name exactly what drifted — never a silent
+              mismatch (live case: applying discovery idea #2 after
+              generating the script for idea #1). */}
+          {staleness.length > 0 && (
+            <Alert tone="warn" className="mb-3">
+              <div className="mb-1 font-medium">This script is out of date:</div>
+              <ul className="list-disc pl-4">
+                {staleness.map((issue, i) => (
+                  <li key={i}>{issue}</li>
+                ))}
+              </ul>
+              <div className="mt-1 flex items-center gap-3">
+                <button
+                  onClick={() => void runScript(true)}
+                  className="underline"
+                >
+                  Regenerate now
+                </button>
+                <button
+                  onClick={() => {
+                    // Explicit acceptance: re-snapshot the current inputs so
+                    // the banner clears — logged, never a silent pass.
+                    setCopilotProvenance(snapshotCopilotInputs(liveInputs, copilotProvenance!.source));
+                    flowLog("accept_stale", topic, staleness.join("; "));
+                  }}
+                  className="underline"
+                >
+                  Use as-is
+                </button>
+              </div>
             </Alert>
           )}
           <div className="mb-2 flex items-center justify-between gap-2">
@@ -1143,8 +1399,24 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
             rows={script ? 6 : 3}
             placeholder="Empty = engine writes the script. Click Generate to draft one, then edit before rendering."
             value={script}
-            onChange={(e) => setScript(e.target.value)}
+            onChange={(e) => {
+              setScript(e.target.value);
+              // Hand edit: arms the regeneration overwrite guard.
+              setScriptEdited(true);
+            }}
           />
+          {/* Prompt audit: what actually rode along to the engine and what
+              the 2000-char budget dropped — rendered, never log-only. */}
+          {promptAudit && script.trim() && (
+            <p className={`mt-1 text-[11px] ${promptAudit.dropped_blocks.length > 0 || promptAudit.hard_clamped ? "text-warn" : "text-faint"}`}>
+              prompt {promptAudit.prompt_chars}/{ENGINE_MAX_SCRIPT_PROMPT_CHARS} chars · context {promptAudit.context_hint_chars} chars
+              {promptAudit.dropped_blocks.length > 0
+                ? ` · dropped: ${promptAudit.dropped_blocks.join(", ")} (budget)`
+                : promptAudit.hard_clamped
+                  ? " · hard-clamped (budget)"
+                  : " · nothing dropped"}
+            </p>
+          )}
           {scriptIssues.length > 0 && (
             <Alert tone="warn" className="mt-2">
               <div className="mb-1 font-medium">Script check:</div>
@@ -1204,7 +1476,10 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
           <div className="mt-2 flex flex-wrap gap-2">
             <Button
               variant="default"
-              onClick={runScript}
+              // No direct handler reference: runScript(force) — an event
+              // object would count as force=true and bypass the overwrite
+              // guard.
+              onClick={() => void runScript()}
               disabled={scriptStatus === "loading" || !topic.trim()}
             >
               {scriptStatus === "loading" ? <Spinner /> : "📝"} Generate script
@@ -1357,6 +1632,26 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
               </button>
             </Alert>
           )}
+          {confirmReplaceScript && (scriptEdited || termsEdited) && (
+            <Alert tone="warn" className="mt-2">
+              Regenerating overwrites your {scriptEdited ? "edited script" : "curated terms"}
+              {scriptEdited && termsEdited ? " and terms" : ""}. Continue?{" "}
+              <button
+                onClick={() => {
+                  setConfirmReplaceScript(false);
+                  flowLog("regen_over_edit", topic, scriptEdited ? "script" : "terms");
+                  void runScript(true);
+                }}
+                className="underline"
+              >
+                Yes, regenerate
+              </button>{" "}
+              ·{" "}
+              <button onClick={() => setConfirmReplaceScript(false)} className="underline">
+                Keep mine
+              </button>
+            </Alert>
+          )}
           {terms.length > 0 && (
             <div className="mt-3 flex flex-wrap gap-1.5">
               {terms.map((t, i) =>
@@ -1466,6 +1761,11 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
               </Alert>
             )}
           </div>
+          <StepContinue
+            label="Script ready →"
+            disabled={!script.trim()}
+            onClick={() => advanceTo("advanced", "copilot")}
+          />
         </StepAccordion>
 
         {/* Step 5 — Advanced (neutral: no completion contract) */}
@@ -1601,6 +1901,17 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
           </div>
         </StepAccordion>
 
+        {/* Freshness gate on the money commit: the warning lives here, above
+            the button the user actually spends render minutes with. The
+            button stays enabled (cost + preflights still guard) — but a stale
+            script is never submitted silently. */}
+        {staleness.length > 0 && (
+          <Alert tone="warn" className="mt-2">
+            <b>Stale script:</b> {staleness[0]}
+            {staleness.length > 1 ? ` (+${staleness.length - 1} more in the co-pilot)` : ""} —
+            regenerate in the co-pilot or accept it there before rendering.
+          </Alert>
+        )}
         <Button
           variant="primary"
           className="w-full py-3 text-[14px]"

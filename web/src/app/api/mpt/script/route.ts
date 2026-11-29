@@ -9,6 +9,7 @@ import {
   NARRATIVE_SYSTEM_PROMPT,
   SAFETY_FRAMING_RULES,
   VARIANT_HINTS,
+  composePromptBlocks,
   type ScriptMode,
 } from "@/lib/scriptPrompts";
 import { composePersonaBlock } from "@/lib/persona";
@@ -18,7 +19,7 @@ import {
 } from "@/lib/scriptCheck";
 import { factLint, scanScriptSafety } from "@/lib/scriptSafety";
 import { auditScript } from "@/lib/audit";
-import { USER_PROMPT_BUDGET_CHARS, VARIANT_HINT_MAX_CHARS, CONTEXT_HINT_MAX_CHARS, ENGINE_MAX_SCRIPT_PROMPT_CHARS, GROUNDING_BLOCK_MAX_CHARS, PROMPT_BLOCK_SEPARATOR } from "@/lib/constants";
+import { GROUNDING_BLOCK_MAX_CHARS } from "@/lib/constants";
 
 export const dynamic = "force-dynamic";
 
@@ -73,55 +74,33 @@ export async function POST(req: NextRequest) {
     // Discovery carry-through: the angle/heat that justified this topic should
     // inform the script, not be dropped when the idea was applied.
     const contextHint = String(body.context_hint ?? "").trim();
-    const whyNowBlock = contextHint
-      ? `Why-now framing: ${contextHint.slice(0, CONTEXT_HINT_MAX_CHARS)}`
-      : "";
 
-    // Budget enforcement. The engine SILENTLY truncates overlong script
-    // prompts at MAX_SCRIPT_PROMPT_CHARS (app/services/llm.py:860) — only a
-    // server-side warning. We compose the blocks ourselves, so we decide what
-    // gets cut: drop from the lowest priority (variant → why-now → grounding)
-    // until the joined prompt fits, hard-clamp as a last resort, and log the
-    // drop. Never-droppable contracts sit FIRST so a hard clamp eats the
-    // user's free-text tail, never the safety/persona contracts.
-    // Narrative mode carries persona + safety inside the system prompt;
-    // explainer (engine default system prompt) needs them as user blocks.
-    const neverDroppable = mode === "explainer"
-      ? [
-          { id: "persona", text: personaBlock },
-          { id: "safety", text: `${SAFETY_FRAMING_RULES} ${BANNED_STYLE_RULE}` },
-          { id: "delivery", text: HUMAN_DELIVERY_RULES },
-        ]
-      : [];
-    const orderedBlocks: { id: string; text: string }[] = [
-      ...neverDroppable,
-      { id: "user", text: userPrompt.slice(0, USER_PROMPT_BUDGET_CHARS) },
-      { id: "grounding", text: groundingBlock },
-      { id: "context", text: whyNowBlock },
-      { id: "variant", text: variant?.hint.slice(0, VARIANT_HINT_MAX_CHARS) ?? "" },
-    ];
-    // Drop order = lowest priority first. "delivery" is never dropped: it is
-    // a mode contract, not an optional enrichment.
-    const dropOrder = ["variant", "context", "grounding"];
-    const active = new Set(orderedBlocks.filter((b) => b.text).map((b) => b.id));
-    const joined = () =>
-      orderedBlocks
-        .filter((b) => active.has(b.id))
-        .map((b) => b.text)
-        .join(PROMPT_BLOCK_SEPARATOR);
-    let videoScriptPrompt = joined();
-    for (const id of dropOrder) {
-      if (videoScriptPrompt.length <= ENGINE_MAX_SCRIPT_PROMPT_CHARS) break;
-      active.delete(id);
-      videoScriptPrompt = joined();
-    }
-    const hardClamped = videoScriptPrompt.length > ENGINE_MAX_SCRIPT_PROMPT_CHARS;
-    if (hardClamped) {
-      videoScriptPrompt = videoScriptPrompt.slice(0, ENGINE_MAX_SCRIPT_PROMPT_CHARS);
-    }
-    // Report drops in priority order (lowest first), not display order.
-    const hadText = new Set(orderedBlocks.filter((b) => b.text).map((b) => b.id));
-    const droppedBlocks = dropOrder.filter((id) => hadText.has(id) && !active.has(id));
+    // Budget enforcement via the shared composer (lib/scriptPrompts.ts): the
+    // engine SILENTLY truncates overlong script prompts at
+    // MAX_SCRIPT_PROMPT_CHARS (app/services/llm.py:860) — we compose the
+    // blocks ourselves, so we decide what gets cut: drop from the lowest
+    // priority (variant → why-now → grounding) until the joined prompt fits,
+    // hard-clamp as a last resort, and surface every drop (response + log).
+    // Never-droppable contracts sit FIRST so a hard clamp eats the user's
+    // free-text tail, never the safety/persona contracts. Narrative mode
+    // carries persona + safety inside the system prompt; explainer (engine
+    // default system prompt) needs them as user blocks.
+    const { prompt: videoScriptPrompt, droppedBlocks, hardClamped } = composePromptBlocks({
+      contracts:
+        mode === "explainer"
+          ? [
+              { id: "persona", text: personaBlock },
+              { id: "safety", text: `${SAFETY_FRAMING_RULES} ${BANNED_STYLE_RULE}` },
+              { id: "delivery", text: HUMAN_DELIVERY_RULES },
+            ]
+          : [],
+      user: userPrompt,
+      grounding: groundingBlock,
+      // The composer clamps the whole prefixed block so the cap includes the
+      // "Why-now framing:" label itself.
+      context: contextHint ? `Why-now framing: ${contextHint}` : "",
+      variant: variant?.hint ?? "",
+    });
     const r = await mpt.generateScript({
       video_subject: subject.slice(0, 500),
       video_language: body.video_language ?? "",
@@ -203,6 +182,12 @@ export async function POST(req: NextRequest) {
       audit,
       grounded,
       sources: groundingSources,
+      // Prompt audit: what actually rode along to the engine and what the
+      // budget dropped — the UI renders this so drops are never silent.
+      prompt_chars: videoScriptPrompt.length,
+      context_hint_chars: contextHint.length,
+      dropped_blocks: droppedBlocks,
+      hard_clamped: hardClamped,
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : "engine request failed";

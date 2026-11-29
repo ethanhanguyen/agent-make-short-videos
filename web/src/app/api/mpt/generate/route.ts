@@ -20,6 +20,7 @@ import {
 } from "@/lib/constants";
 import { recordTask } from "@/lib/tasksIndex";
 import { scanScriptSafety } from "@/lib/scriptSafety";
+import { composePromptBlocks } from "@/lib/scriptPrompts";
 import { logActivity } from "@/lib/activity";
 
 export const dynamic = "force-dynamic";
@@ -57,6 +58,12 @@ const ALLOWED_KEYS = new Set([
   "n_threads",
   "paragraph_number",
   "video_script_prompt",
+  // App-only enrichment (never forwarded to the engine as-is): the applied
+  // discovery idea's why-now framing, composed INTO video_script_prompt below.
+  // The engine reads video_script_prompt only when video_script is empty
+  // (app/services/task.py:373-379) — exactly the path where this context
+  // would otherwise be lost.
+  "context_hint",
   "match_materials_to_script",
   // App-only marker (never forwarded to the engine): the submit came from the
   // "Edit & re-render" loop, so the cost ledger and activity log can attribute it.
@@ -119,7 +126,20 @@ export async function POST(req: NextRequest) {
       ...(body.stroke_width !== undefined ? { stroke_width: Number(body.stroke_width) } : {}),
       ...(body.n_threads !== undefined ? { n_threads: Number(body.n_threads) } : {}),
       ...(body.paragraph_number !== undefined ? { paragraph_number: Number(body.paragraph_number) } : {}),
-      ...(body.video_script_prompt ? { video_script_prompt: String(body.video_script_prompt) } : {}),
+      ...(body.video_script_prompt || body.context_hint
+        ? {
+            // Compose the user prompt + why-now framing with the shared
+            // composer (same caps/drop rules as the script route) so the
+            // engine-written-script path gets the discovery context instead
+            // of silently losing it.
+            video_script_prompt: composePromptBlocks({
+              user: String(body.video_script_prompt ?? ""),
+              context: body.context_hint
+                ? `Why-now framing: ${String(body.context_hint).trim()}`
+                : "",
+            }).prompt,
+          }
+        : {}),
       match_materials_to_script: match,
     };
 
@@ -342,6 +362,10 @@ export async function POST(req: NextRequest) {
         est_cost: est.total,
         match_materials: match,
         reedit,
+        // Whether the discovery why-now framing rode along (engine-written
+        // script path depends on it — task.py:373 uses video_script_prompt
+        // only when video_script is empty).
+        context_hint: Boolean(body.context_hint),
         ...(safetyStyle > 0 ? { safety_style: safetyStyle } : {}),
       },
     });

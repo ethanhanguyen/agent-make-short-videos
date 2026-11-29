@@ -3,7 +3,7 @@
 // (engine accepts a full system-prompt replacement: app/models/schema.py:262,
 // applied at app/services/llm.py:908 as `custom_system_prompt or DEFAULT_...`).
 
-import { ENGINE_MAX_SYSTEM_PROMPT_CHARS } from "./constants";
+import { ENGINE_MAX_SYSTEM_PROMPT_CHARS, USER_PROMPT_BUDGET_CHARS, GROUNDING_BLOCK_MAX_CHARS, CONTEXT_HINT_MAX_CHARS, PROMPT_BLOCK_SEPARATOR, ENGINE_MAX_SCRIPT_PROMPT_CHARS } from "./constants";
 
 /** Delivery rules shared by every generation path. One copy — the narrative
  *  system prompt composes this block; the explainer path appends it to the
@@ -87,6 +87,77 @@ if (NARRATIVE_SYSTEM_PROMPT.length > ENGINE_MAX_SYSTEM_PROMPT_CHARS) {
 }
 
 export type ScriptMode = "narrative" | "explainer";
+
+/** One composable block of the engine script prompt. `contracts` are
+ *  never-droppable mode/safety contracts placed FIRST (a hard clamp eats the
+ *  free-text tail, never a contract); everything else is an optional
+ *  enrichment dropped lowest-priority-first. */
+export interface PromptBlockInput {
+  /** Never-droppable contract blocks (e.g. explainer persona/safety/delivery),
+   *  prepended in the given order. */
+  contracts?: { id: string; text: string }[];
+  /** The user's own prompt text (override + not-to-do + quality bars). */
+  user: string;
+  /** Live-web grounding block (script route only; the submit path has no
+   *  Serper context of its own). */
+  grounding?: string;
+  /** Why-now framing from the applied discovery idea. */
+  context?: string;
+  /** Structural variant angle hint. */
+  variant?: string;
+}
+
+/** Result of composing the engine script prompt: the joined text plus the
+ *  audit trail the UI and activity log surface (nothing drops silently). */
+export interface ComposedPrompt {
+  prompt: string;
+  /** Block ids that were dropped to fit the engine cap, lowest-priority
+   *  first ("context", "grounding", "variant"). */
+  droppedBlocks: string[];
+  /** True when even the kept blocks exceeded the cap and were hard-clamped. */
+  hardClamped: boolean;
+}
+
+/** Shared engine script-prompt composition (script route + generate route).
+ *  Display order is fixed: contracts → user → grounding → why-now → variant.
+ *  The engine SILENTLY truncates overlong prompts at
+ *  MAX_SCRIPT_PROMPT_CHARS (app/services/llm.py:860-871) — we compose the
+ *  blocks ourselves, so we decide what gets cut: drop from the lowest
+ *  priority (variant → why-now → grounding) until the joined prompt fits,
+ *  hard-clamp as a last resort (contracts sit first so a hard clamp eats the
+ *  free-text tail, never a contract). */
+export function composePromptBlocks(blocks: PromptBlockInput): ComposedPrompt {
+  const orderedBlocks: { id: string; text: string }[] = [
+    ...(blocks.contracts?.filter((c) => c.text) ?? []),
+    { id: "user", text: blocks.user.slice(0, USER_PROMPT_BUDGET_CHARS) },
+    { id: "grounding", text: (blocks.grounding ?? "").slice(0, GROUNDING_BLOCK_MAX_CHARS) },
+    { id: "context", text: (blocks.context ?? "").slice(0, CONTEXT_HINT_MAX_CHARS) },
+    { id: "variant", text: (blocks.variant ?? "").slice(0, VARIANT_HINT_MAX_CHARS) },
+  ];
+  // Drop order = lowest priority first. "delivery" is never dropped: it is
+  // a mode contract, not an optional enrichment.
+  const dropOrder = ["variant", "context", "grounding"];
+  const active = new Set(orderedBlocks.filter((b) => b.text).map((b) => b.id));
+  const joined = () =>
+    orderedBlocks
+      .filter((b) => active.has(b.id))
+      .map((b) => b.text)
+      .join(PROMPT_BLOCK_SEPARATOR);
+  let prompt = joined();
+  for (const id of dropOrder) {
+    if (prompt.length <= ENGINE_MAX_SCRIPT_PROMPT_CHARS) break;
+    active.delete(id);
+    prompt = joined();
+  }
+  const hardClamped = prompt.length > ENGINE_MAX_SCRIPT_PROMPT_CHARS;
+  if (hardClamped) {
+    prompt = prompt.slice(0, ENGINE_MAX_SCRIPT_PROMPT_CHARS);
+  }
+  // Report drops in priority order (lowest first), not display order.
+  const hadText = new Set(orderedBlocks.filter((b) => b.text).map((b) => b.id));
+  const droppedBlocks = dropOrder.filter((id) => hadText.has(id) && !active.has(id));
+  return { prompt, droppedBlocks, hardClamped };
+}
 
 /** One-line explanation per mode, shown next to the mode picker so the
  *  difference is visible without reading the docs. */

@@ -67,6 +67,18 @@ beforeEach(() => {
     if (url.includes("/api/mpt/enhance")) {
       return json({ subjects: ["Enhanced variant one"], terms: ["city timelapse"], hook: "A hook" });
     }
+    if (url.includes("/api/mpt/script")) {
+      return json(scriptResponse());
+    }
+    if (url.includes("/api/mpt/terms")) {
+      return json({ terms: ["city timelapse", "neon signs"] });
+    }
+    if (url.includes("/api/mpt/generate")) {
+      return json({ data: { task_id: "t9" }, est_display: "$0.00" });
+    }
+    if (url.includes("/api/mpt/activity")) {
+      return json({ ok: true });
+    }
     if (url.includes("/api/mpt/health")) {
       return json({ engine: { ok: true, url: "x" }, config: [] });
     }
@@ -207,5 +219,198 @@ describe("CreatePage topic context", () => {
 
     fireEvent.change(textarea, { target: { value: "Something completely different" } });
     expect(screen.queryByTestId("applied-idea")).toBeNull();
+  });
+});
+
+// ── Freshness + step-confirm contract ───────────────────────────────────────
+// What must be true after implementation:
+// F1  A generated script records its provenance and shows the prompt audit.
+// F2  Applying a second discovery idea after generating flags the stale
+//     script in the co-pilot AND above the "Generate video" money commit.
+// F3  "Use as-is" explicitly accepts the staleness (banner clears).
+// G1  Regenerating over a hand-edited script asks first (overwrite guard).
+// S1/S2  Topic/Basics expose explicit confirm buttons that advance steps.
+// T1  The applied-idea card shows the discovery run's age; stale runs link
+//     back to Discover.
+// W1  The submit carries the why-now context (context_hint) to the engine.
+
+function scriptResponse() {
+  return {
+    script: "Hook line.\n\nSetup line.",
+    issues: [],
+    mode: "narrative",
+    variant: null,
+    safety: { style: [], policy: [] },
+    factWarnings: [],
+    audit: null,
+    grounded: false,
+    sources: [],
+    prompt_chars: 420,
+    context_hint_chars: 60,
+    dropped_blocks: [],
+    hard_clamped: false,
+  };
+}
+
+describe("CreatePage freshness + step confirms", () => {
+  it("F1: generating a script shows the prompt audit and no staleness", async () => {
+    seedDiscoverResults(idea());
+    await applyFirstIdea();
+    fireEvent.click(screen.getByRole("button", { name: /Script co-pilot/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Generate script/ }));
+    await waitFor(() => screen.getByText(/prompt 420\/2000 chars/));
+    expect(screen.getByText(/context 60 chars/)).toBeInTheDocument();
+    expect(screen.getByText(/nothing dropped/)).toBeInTheDocument();
+    expect(screen.queryByText(/out of date/)).toBeNull();
+  });
+
+  it("F2: applying a second idea after generating flags the stale script", async () => {
+    seedDiscoverResults(
+      idea(),
+      idea({
+        idea: {
+          subject: "Second totally different subject about GPU prices",
+          keyword: "gpu prices",
+          angle: "Cost angle",
+          heat: "pricing news",
+        },
+        evidence: { news: ["GPU headline"], queries: [], newestNewsAgeDays: 1 },
+      }),
+    );
+    await applyFirstIdea();
+    fireEvent.click(screen.getByRole("button", { name: /Script co-pilot/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Generate script/ }));
+    await waitFor(() => screen.getByText(/prompt 420\/2000 chars/));
+
+    // Apply the second idea from the discover step.
+    fireEvent.click(screen.getByRole("button", { name: /Discover trending topics/ }));
+    fireEvent.click(screen.getAllByRole("button", { name: "Use this topic →" })[1]);
+
+    // The money commit warns immediately (outside the accordion) and the
+    // co-pilot banner lists the same issue — both visible by design.
+    expect(
+      screen.getAllByText(/the topic changed since this script was generated/).length,
+    ).toBeGreaterThan(0);
+
+    // The co-pilot banner names the drift and offers the two exits.
+    fireEvent.click(screen.getByRole("button", { name: /Script co-pilot/ }));
+    expect(screen.getByText(/This script is out of date:/)).toBeInTheDocument();
+    expect(screen.getByText(/the attached discovery context changed/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Regenerate now" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Use as-is" })).toBeInTheDocument();
+  });
+
+  it("F3: Use as-is accepts the staleness and clears the banner", async () => {
+    seedDiscoverResults(
+      idea(),
+      idea({
+        idea: {
+          subject: "Second totally different subject about GPU prices",
+          keyword: "gpu prices",
+          angle: "Cost angle",
+          heat: "pricing news",
+        },
+        evidence: { news: [], queries: [], newestNewsAgeDays: 1 },
+      }),
+    );
+    await applyFirstIdea();
+    fireEvent.click(screen.getByRole("button", { name: /Script co-pilot/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Generate script/ }));
+    await waitFor(() => screen.getByText(/prompt 420\/2000 chars/));
+    fireEvent.click(screen.getByRole("button", { name: /Discover trending topics/ }));
+    fireEvent.click(screen.getAllByRole("button", { name: "Use this topic →" })[1]);
+    fireEvent.click(screen.getByRole("button", { name: /Script co-pilot/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Use as-is" }));
+    expect(screen.queryByText(/This script is out of date:/)).toBeNull();
+    expect(screen.queryByText(/Stale script:/)).toBeNull();
+  });
+
+  it("G1: regenerating over a hand-edited script asks first", async () => {
+    seedDiscoverResults(idea());
+    await applyFirstIdea();
+    fireEvent.click(screen.getByRole("button", { name: /Script co-pilot/ }));
+    const scriptBox = () =>
+      screen.getByPlaceholderText(/Empty = engine writes the script/) as HTMLTextAreaElement;
+    // Hand edit first: the script box starts empty here, so type into it.
+    fireEvent.change(scriptBox(), { target: { value: "My hand-written script." } });
+    fireEvent.click(screen.getByRole("button", { name: /Generate script/ }));
+    // Guard: no fetch happened, the confirm shows instead.
+    const scriptCalls = () =>
+      fetchMock.mock.calls.filter(([url]) => String(url).includes("/api/mpt/script"));
+    expect(scriptCalls()).toHaveLength(0);
+    expect(screen.getByText(/Regenerating overwrites your edited script/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Yes, regenerate" }));
+    await waitFor(() => expect(scriptBox().value).toBe("Hook line.\n\nSetup line."));
+    expect(scriptCalls()).toHaveLength(1);
+  });
+
+  it("S1/S2: topic and basics expose confirm buttons that advance the steps", async () => {
+    seedDiscoverResults(idea());
+    await applyFirstIdea();
+    // Confirm topic → basics opens (language select visible).
+    fireEvent.click(screen.getByRole("button", { name: "Confirm topic →" }));
+    expect(screen.getByText("Language")).toBeInTheDocument();
+    // Confirm setup → co-pilot opens (script box visible).
+    fireEvent.click(screen.getByRole("button", { name: "Confirm setup →" }));
+    expect(
+      screen.getByPlaceholderText(/Empty = engine writes the script/),
+    ).toBeInTheDocument();
+  });
+
+  it("S1b: Confirm topic is disabled while the topic is empty", async () => {
+    seedDiscoverResults(idea());
+    await renderPage();
+    // Open the (empty) topic step; its confirm button must be disabled.
+    fireEvent.click(screen.getByRole("button", { name: /Topic or keyword/ }));
+    const confirm = screen.getByRole("button", { name: "Confirm topic →" });
+    expect(confirm).toBeDisabled();
+  });
+
+  it("T1: the card shows the discovery run's age and flags a stale run", async () => {
+    const old = new Date(Date.now() - 48 * 3600_000).toISOString();
+    localStorage.setItem(
+      "create:topic-v1",
+      JSON.stringify({ topic: idea().idea.subject, appliedIdea: idea(), appliedAsOf: old }),
+    );
+    seedDiscoverResults(idea());
+    await renderPage();
+    fireEvent.click(screen.getByRole("button", { name: /Topic or keyword/ }));
+    expect(screen.getByText(/discovered 2d ago/)).toBeInTheDocument();
+    expect(screen.getByText(/stale — re-run Discover/)).toBeInTheDocument();
+  });
+
+  it("W1: submitting carries the why-now context to the engine path", async () => {
+    seedDiscoverResults(idea());
+    await applyFirstIdea();
+    fireEvent.click(screen.getByRole("button", { name: /Script co-pilot/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Generate script/ }));
+    await waitFor(() => screen.getByText(/prompt 420\/2000 chars/));
+    fireEvent.click(screen.getByRole("button", { name: /Generate video/ }));
+    await waitFor(() => {
+      if (!fetchMock.mock.calls.some(([u]) => String(u).includes("/api/mpt/generate"))) {
+        throw new Error("generate not called yet");
+      }
+    });
+    const call = fetchMock.mock.calls.find(([u]) => String(u).includes("/api/mpt/generate"));
+    const body = String((call![1] as RequestInit).body);
+    expect(body).toContain("context_hint");
+    expect(body).toContain("hook: How people use AI agents");
+  });
+
+  it("W2: footage terms generation anchors on the applied idea's keyword", async () => {
+    seedDiscoverResults(idea());
+    await applyFirstIdea();
+    fireEvent.click(screen.getByRole("button", { name: /Script co-pilot/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Generate script/ }));
+    await waitFor(() => screen.getByText(/prompt 420\/2000 chars/));
+    fireEvent.click(screen.getByRole("button", { name: /Footage terms/ }));
+    await waitFor(() => {
+      if (!fetchMock.mock.calls.some(([u]) => String(u).includes("/api/mpt/terms"))) {
+        throw new Error("terms not called yet");
+      }
+    });
+    const call = fetchMock.mock.calls.find(([u]) => String(u).includes("/api/mpt/terms"));
+    const body = JSON.parse(String((call![1] as RequestInit).body)) as { keyword?: string };
+    expect(body.keyword).toBe("ai agents save money");
   });
 });

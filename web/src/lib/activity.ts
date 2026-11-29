@@ -20,7 +20,10 @@ export interface ActivityEntry {
     | "generate"
     | "research"
     | "preview"
-    | "engine";
+    | "engine"
+    /** Client-side create-flow events (step confirms, staleness accepts,
+     *  overwrite confirms) — posted via /api/mpt/activity. */
+    | "flow";
   /** input topic / niche — no keys or secrets */
   input?: string;
   ok: boolean;

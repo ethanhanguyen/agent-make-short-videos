@@ -98,6 +98,37 @@ describe("script route prompt budget", () => {
     const sent = generateScript.mock.calls[0][0].video_script_prompt as string;
     expect(sent.length).toBeLessThanOrEqual(ENGINE_MAX_SCRIPT_PROMPT_CHARS);
   });
+
+  it("returns the prompt audit (chars + drops) so the UI can surface budget cuts", async () => {
+    const { VARIANT_HINTS } = await import("@/lib/scriptPrompts");
+    const res = await POST(req({
+      video_subject: "t",
+      video_script_prompt: "u".repeat(1700),
+      context_hint: "hook: h",
+      ground_context: true,
+      variant_hint: VARIANT_HINTS[0].id,
+    }));
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.prompt_chars).toBeLessThanOrEqual(ENGINE_MAX_SCRIPT_PROMPT_CHARS);
+    expect(json.context_hint_chars).toBe(7); // "hook: h"
+    // Same 1700-char user prompt + grounding + variant as the drop test:
+    // variant, then why-now, then grounding all get cut to fit.
+    expect(json.dropped_blocks).toEqual(["variant", "context", "grounding"]);
+    expect(json.hard_clamped).toBe(false);
+  });
+
+  it("reports an empty audit when everything fits", async () => {
+    const res = await POST(req({
+      video_subject: "t",
+      video_script_prompt: "short",
+      context_hint: "hook: h",
+    }));
+    const json = await res.json();
+    expect(json.dropped_blocks).toEqual([]);
+    expect(json.hard_clamped).toBe(false);
+    expect(json.prompt_chars).toBeGreaterThan(0);
+  });
 });
 
 describe("script route safety layer", () => {

@@ -80,6 +80,10 @@ export interface GenerateTaskRequest {
   /** App-only marker (stripped by /api/mpt/generate before reaching the
    *  engine): the submit re-renders an edited prior task. */
   reedit?: boolean;
+  /** App-only enrichment (composed into video_script_prompt by the generate
+   *  route, never forwarded as its own field): the applied discovery idea's
+   *  why-now framing, so the engine-written-script path keeps the context. */
+  context_hint?: string;
 }
 
 /** Non-fatal engine warning (app/services/task.py — e.g. BGM fallback). */

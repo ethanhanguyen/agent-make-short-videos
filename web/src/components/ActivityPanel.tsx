@@ -26,6 +26,7 @@ const KIND_LABEL: Record<string, string> = {
   generate: "Generate",
   engine: "Engine",
   preview: "Voice preview",
+  flow: "Flow",
 };
 
 function fmtTime(ts: number): string {

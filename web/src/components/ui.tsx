@@ -128,7 +128,13 @@ export function Badge({
 /** Controlled step accordion for the create page: exactly one step is open
  *  at a time (the parent owns `openStep`), and each header shows a completion
  *  badge — ✓ (green), a muted dot (incomplete) or nothing (neutral steps like
- *  Advanced that have no completion contract). */
+ *  Advanced that have no completion contract).
+ *
+ *  The panel body animates via the CSS grid-rows trick (0fr ⇄ 1fr — smooth
+ *  height transition with no JS measurement), so advancing one step plays
+ *  "collapse current + expand next" as one motion. The body stays mounted:
+ *  form state lives in the parent anyway, and `aria-hidden` + `inert` keep
+ *  collapsed content out of the a11y tree and off the tab order. */
 export function StepAccordion({
   title,
   step,
@@ -168,10 +174,43 @@ export function StepAccordion({
           ›
         </span>
       </button>
-      {open && (
-        <div className="space-y-4 border-t border-border px-4 py-4">{children}</div>
-      )}
+      <div
+        aria-hidden={!open}
+        {...(open ? {} : { inert: true })}
+        className={`grid transition-[grid-template-rows] duration-200 ease-out motion-reduce:transition-none ${
+          open ? "grid-rows-[1fr]" : "grid-rows-[0fr]"
+        }`}
+      >
+        <div className="min-h-0 overflow-hidden">
+          <div className="space-y-4 border-t border-border px-4 py-4">{children}</div>
+        </div>
+      </div>
     </div>
+  );
+}
+
+/** Per-step confirm button: the explicit "this step is done" commit that
+ *  validates, snapshots provenance (caller) and opens the next step.
+ *  Deliberately secondary-styled — the global "Generate video" button stays
+ *  the only primary money commit on the page. */
+export function StepContinue({
+  label,
+  disabled,
+  onClick,
+}: {
+  label: string;
+  disabled?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <Button
+      variant="default"
+      className="w-full border-accent/40 text-accent hover:border-accent"
+      disabled={disabled}
+      onClick={onClick}
+    >
+      {label}
+    </Button>
   );
 }
 

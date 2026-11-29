@@ -166,6 +166,55 @@ describe("generate route material-source preflight", () => {
     expect(((await res.json()) as { error: string }).error).toContain("bogus_field");
   });
 
+  it("accepts context_hint and composes it into the engine's script prompt", async () => {
+    statusMock.mockReturnValue({ ok: true, gated: true, keyPresent: true, alternative: null });
+    probeMock.mockResolvedValue({
+      probes: new Map([["nail polish", { state: "ok", clips: 9, term: "nail polish" }]]),
+      failures: [],
+    });
+    const res = await POST(req({
+      ...BASE_BODY,
+      video_script_prompt: "keep it punchy",
+      context_hint: "hook: h · why now: deals peak",
+    }));
+    expect(res.status).toBe(200);
+    const sent = vi.mocked(mpt.submitTask).mock.calls[0][0];
+    expect(sent.video_script_prompt).toContain("keep it punchy");
+    expect(sent.video_script_prompt).toContain("Why-now framing: hook: h · why now: deals peak");
+    // The raw field is never forwarded to the engine as its own key.
+    expect("context_hint" in sent).toBe(false);
+  });
+
+  it("clamps the composed prompt to the engine cap and logs whether context rode along", async () => {
+    const { ENGINE_MAX_SCRIPT_PROMPT_CHARS } = await import("@/lib/constants");
+    statusMock.mockReturnValue({ ok: true, gated: true, keyPresent: true, alternative: null });
+    probeMock.mockResolvedValue({
+      probes: new Map([["nail polish", { state: "ok", clips: 9, term: "nail polish" }]]),
+      failures: [],
+    });
+    const res = await POST(req({
+      ...BASE_BODY,
+      video_script_prompt: "u".repeat(1900),
+      context_hint: "c".repeat(900),
+    }));
+    expect(res.status).toBe(200);
+    const sent = vi.mocked(mpt.submitTask).mock.calls[0][0];
+    expect((sent.video_script_prompt as string).length).toBeLessThanOrEqual(ENGINE_MAX_SCRIPT_PROMPT_CHARS);
+    const meta = vi.mocked(logActivity).mock.calls.at(-1)![0].meta as Record<string, unknown>;
+    expect(meta.context_hint).toBe(true);
+  });
+
+  it("logs context_hint=false when no discovery idea is attached", async () => {
+    statusMock.mockReturnValue({ ok: true, gated: true, keyPresent: true, alternative: null });
+    probeMock.mockResolvedValue({
+      probes: new Map([["nail polish", { state: "ok", clips: 9, term: "nail polish" }]]),
+      failures: [],
+    });
+    await POST(req(BASE_BODY));
+    const meta = vi.mocked(logActivity).mock.calls.at(-1)![0].meta as Record<string, unknown>;
+    expect(meta.context_hint).toBe(false);
+  });
+
   it("maps engine submission failures to 502 with the logged error", async () => {
     statusMock.mockReturnValue({ ok: true, gated: true, keyPresent: true, alternative: null });
     probeMock.mockResolvedValue({

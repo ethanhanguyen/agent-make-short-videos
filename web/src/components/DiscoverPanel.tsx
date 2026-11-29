@@ -89,7 +89,7 @@ export function DiscoverPanel({
   /** The material source the submit will use — probes mirror it. */
   source: string;
   aspect: string;
-  onApply: (idea: ScoredIdea) => void;
+  onApply: (idea: ScoredIdea, asOf: string) => void;
   /** true = render without the outer card chrome (lives inside a
    *  StepAccordion step); false = standalone card (default). */
   embedded?: boolean;
@@ -237,7 +237,7 @@ export function DiscoverPanel({
                     {open ? "▾ Hide evidence" : "▸ Evidence"}
                   </button>
                   <button
-                    onClick={() => onApply(scored)}
+                    onClick={() => onApply(scored, results?.asOf ?? "")}
                     className="ml-auto text-[12px] font-medium text-accent hover:underline"
                   >
                     Use this topic →

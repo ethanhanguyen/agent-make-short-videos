@@ -167,6 +167,10 @@ export const CONTEXT_HINT_MAX_CHARS = 600;
 export const DISCOVERY_EVIDENCE_MAX_TITLES = 3;
 /** Char cap for the evidence portion of the context hint. */
 export const DISCOVERY_EVIDENCE_MAX_CHARS = 300;
+/** Applied-idea card: past this age (hours since the discovery run that
+ *  produced it) the card suggests re-running Discover — a "2-day-old story"
+ *  ages out of its own why-now framing. */
+export const DISCOVERY_CARD_STALE_HOURS = 24;
 
 // ── Create-page layout ──────────────────────────────────────────────────────
 /** Left/right grid split. While a task renders, the form shrinks to a 420px

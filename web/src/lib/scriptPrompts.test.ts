@@ -2,12 +2,13 @@ import { describe, expect, it } from "vitest";
 import {
   AVOID_RULES_PREFIX,
   BANNED_STYLE_RULE,
+  composePromptBlocks,
   composeUserScriptPrompt,
   NARRATIVE_SYSTEM_PROMPT,
   QUALITY_CRITERIA,
   SAFETY_FRAMING_RULES,
 } from "./scriptPrompts";
-import { ENGINE_MAX_SYSTEM_PROMPT_CHARS } from "./constants";
+import { ENGINE_MAX_SYSTEM_PROMPT_CHARS, ENGINE_MAX_SCRIPT_PROMPT_CHARS, USER_PROMPT_BUDGET_CHARS } from "./constants";
 
 describe("composeUserScriptPrompt", () => {
   it("returns empty when nothing is set", () => {
@@ -67,5 +68,51 @@ describe("NARRATIVE_SYSTEM_PROMPT — safety contract", () => {
 
   it("stays inside the engine's 8000-char system-prompt cap even with persona headroom", () => {
     expect(NARRATIVE_SYSTEM_PROMPT.length).toBeLessThan(ENGINE_MAX_SYSTEM_PROMPT_CHARS - 1500);
+  });
+});
+
+describe("composePromptBlocks", () => {
+  it("joins blocks in the fixed display order, nothing dropped when it fits", () => {
+    const { prompt, droppedBlocks, hardClamped } = composePromptBlocks({
+      contracts: [{ id: "delivery", text: "DELIVERY" }],
+      user: "USER",
+      grounding: "GROUNDING",
+      context: "CONTEXT",
+      variant: "VARIANT",
+    });
+    expect(prompt).toBe(["DELIVERY", "USER", "GROUNDING", "CONTEXT", "VARIANT"].join("\n\n"));
+    expect(droppedBlocks).toEqual([]);
+    expect(hardClamped).toBe(false);
+  });
+
+  it("drops lowest-priority first: variant → context → grounding, never contracts", () => {
+    const { prompt, droppedBlocks } = composePromptBlocks({
+      contracts: [{ id: "delivery", text: "DELIVERY" }],
+      user: "u".repeat(USER_PROMPT_BUDGET_CHARS),
+      grounding: "g".repeat(700),
+      context: "c".repeat(600),
+      variant: "v".repeat(400),
+    });
+    expect(prompt.startsWith("DELIVERY")).toBe(true);
+    expect(prompt).toContain("u"); // user survives
+    expect(prompt).not.toContain("vvv");
+    expect(prompt).not.toContain("ccc");
+    expect(prompt).not.toContain("ggg"); // grounding is the last droppable — also cut here
+    expect(droppedBlocks).toEqual(["variant", "context", "grounding"]);
+  });
+
+  it("hard-clamps only when the never-droppable contracts alone overflow the cap", () => {
+    const { prompt, hardClamped, droppedBlocks } = composePromptBlocks({
+      contracts: [{ id: "delivery", text: "D".repeat(ENGINE_MAX_SCRIPT_PROMPT_CHARS) }],
+      user: "u".repeat(USER_PROMPT_BUDGET_CHARS),
+    });
+    expect(droppedBlocks).toEqual([]); // nothing droppable was present
+    expect(hardClamped).toBe(true);
+    expect(prompt.length).toBe(ENGINE_MAX_SCRIPT_PROMPT_CHARS);
+  });
+
+  it("skips empty blocks entirely (no stray separators)", () => {
+    const { prompt } = composePromptBlocks({ user: "only", context: "" });
+    expect(prompt).toBe("only");
   });
 });
