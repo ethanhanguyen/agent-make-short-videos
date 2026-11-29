@@ -18,6 +18,7 @@ export async function POST(req: NextRequest) {
       topic?: string;
       language?: string;
       keyword?: string;
+      context_hint?: string;
     };
     topic = body.topic ?? "";
     language = body.language ?? "";
@@ -25,6 +26,10 @@ export async function POST(req: NextRequest) {
     // topic field holds its full subject title, but stock-footage search
     // still wants the short searchable keyword.
     const keyword = (body.keyword ?? "").trim();
+    // Optional evidence grounding: hook/angle/why-now/news from the applied
+    // discovery idea, so the variants stay anchored in real context instead
+    // of drifting into generic rewrites.
+    const contextHint = (body.context_hint ?? "").trim();
     if (!topic?.trim()) {
       return NextResponse.json({ error: "topic is required" }, { status: 400 });
     }
@@ -43,6 +48,10 @@ export async function POST(req: NextRequest) {
           content: `Topic/keyword: "${topic.trim()}"${language ? `\nTarget video language: ${language}` : ""}${
             keyword
               ? `\nAnchor the "terms" on this search keyword: "${keyword}"`
+              : ""
+          }${
+            contextHint
+              ? `\nGround the variants in this evidence context: ${contextHint}`
               : ""
           }`,
         },

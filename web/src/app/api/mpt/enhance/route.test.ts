@@ -49,9 +49,28 @@ describe("enhance route", () => {
     expect(userMsg).toContain('Anchor the "terms" on this search keyword: "ai agents save money"');
   });
 
-  it("omits the anchor line when no keyword is sent", async () => {
+  it("omits the anchor and grounding lines when neither is sent", async () => {
     await POST(req({ topic: "AI agents" }));
     const userMsg = chatMock.mock.calls[0][0].find((m) => m.role === "user")!.content;
     expect(userMsg).not.toContain("Anchor the");
+    expect(userMsg).not.toContain("Ground the variants");
+  });
+
+  it("grounds the variants in the evidence context when one is sent", async () => {
+    await POST(req({
+      topic: "How people use AI agents to handle annoying tasks and save real money",
+      keyword: "ai agents save money",
+      context_hint: "hook: AI agents do the chores · evidence: Agent adoption report",
+    }));
+    const userMsg = chatMock.mock.calls[0][0].find((m) => m.role === "user")!.content;
+    expect(userMsg).toContain(
+      "Ground the variants in this evidence context: hook: AI agents do the chores · evidence: Agent adoption report",
+    );
+  });
+
+  it("trims and ignores a blank context hint", async () => {
+    await POST(req({ topic: "AI agents", context_hint: "   " }));
+    const userMsg = chatMock.mock.calls[0][0].find((m) => m.role === "user")!.content;
+    expect(userMsg).not.toContain("Ground the variants");
   });
 });
