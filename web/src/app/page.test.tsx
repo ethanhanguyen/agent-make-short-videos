@@ -167,6 +167,45 @@ describe("CreatePage topic context", () => {
     expect(screen.getByTestId("applied-idea")).toBeInTheDocument();
   });
 
+  it("hook guard survives punctuation and case drift (no duplicate insert)", async () => {
+    seedDiscoverResults(idea());
+    await applyFirstIdea();
+
+    // User inserts the hook, then hand-edits its punctuation/casing.
+    fireEvent.click(screen.getByRole("button", { name: /insert as opening line/ }));
+    const openCopilot = () =>
+      fireEvent.click(screen.getByRole("button", { name: /Script co-pilot/ }));
+    openCopilot();
+    const scriptBox = () =>
+      screen.getByPlaceholderText(/Empty = engine writes the script/) as HTMLTextAreaElement;
+    fireEvent.change(scriptBox(), {
+      target: { value: `${idea().idea.subject.toUpperCase()}!!` },
+    });
+
+    // Drifted text still counts as "hook present" — insert stays guarded off,
+    // so the drifted hook can never be prepended a second time.
+    openCopilot(); // collapse
+    fireEvent.click(screen.getByRole("button", { name: /Topic or keyword/ }));
+    expect(screen.queryByRole("button", { name: /insert as opening line/ })).toBeNull();
+    expect(screen.getByText("hook already in script")).toBeInTheDocument();
+  });
+
+  it("hook-only script gets one guidance hint, not the three length scolds", async () => {
+    seedDiscoverResults(idea());
+    await applyFirstIdea();
+
+    // Stage the hook as the entire script, then open the co-pilot.
+    fireEvent.click(screen.getByRole("button", { name: /insert as opening line/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Script co-pilot/ }));
+
+    expect(
+      screen.getByText(/Only the staged hook is in the script/),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/beats requested/)).toBeNull();
+    expect(screen.queryByText(/very short beats/)).toBeNull();
+    expect(screen.queryByText(/ad bumper/)).toBeNull();
+  });
+
   it("restores the topic and context card after a reload", async () => {
     localStorage.setItem(
       "create:topic-v1",

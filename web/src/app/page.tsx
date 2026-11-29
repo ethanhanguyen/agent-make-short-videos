@@ -46,7 +46,12 @@ import {
   SCRIPT_MODE_HINTS,
   VARIANT_HINTS,
 } from "@/lib/scriptPrompts";
-import { checkNarrativeScript, countParagraphs } from "@/lib/scriptCheck";
+import {
+  checkNarrativeScript,
+  countParagraphs,
+  isHookOnlyScript,
+  scriptStartsWithHook,
+} from "@/lib/scriptCheck";
 import {
   hashText,
   hoursSince,
@@ -1006,13 +1011,18 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
 
   // Live structural gate for narrative scripts — recomputed on every edit
   // (pure, local), so warnings never go stale after the user changes the text.
-  const scriptIssues = useMemo(
-    () =>
-      scriptMode === "narrative" && script.trim()
-        ? checkNarrativeScript({ script, requestedParagraphs: paragraphNumber, voiceRate })
-        : [],
-    [script, scriptMode, paragraphNumber, voiceRate],
-  );
+  // A script that is exactly the staged hook is a topic-step artifact, not a
+  // draft: one "generate the full script" hint instead of three length scolds.
+  const scriptIssues = useMemo(() => {
+    if (scriptMode !== "narrative" || !script.trim()) return [];
+    const hook = appliedIdea?.idea.subject;
+    if (hook && isHookOnlyScript(script, hook)) {
+      return [
+        "Only the staged hook is in the script — click Generate script to draft the full story around it.",
+      ];
+    }
+    return checkNarrativeScript({ script, requestedParagraphs: paragraphNumber, voiceRate });
+  }, [script, scriptMode, paragraphNumber, voiceRate, appliedIdea]);
 
   // Live monetization-safety scan — recomputed on every edit, so the panel
   // always reflects the text that will actually be submitted. Policy hits
@@ -1186,12 +1196,15 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
                   explicit alternative in the enhance results. */}
               {(() => {
                 const hook = appliedIdea.idea.subject;
-                const inScript = script.trim().startsWith(hook);
+                const inScript = scriptStartsWithHook(script, hook);
                 return (
                   <button
                     type="button"
                     disabled={inScript}
                     onClick={() => {
+                      // Belt and braces: even if state shifted between
+                      // render and click, never prepend a duplicate hook.
+                      if (scriptStartsWithHook(script, hook)) return;
                       // A hook insert is a hand edit — it arms the overwrite
                       // guard for the next regeneration.
                       setScriptEdited(true);

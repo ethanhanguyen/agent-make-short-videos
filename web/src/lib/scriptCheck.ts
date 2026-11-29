@@ -56,6 +56,41 @@ export function countParagraphs(script: string): number {
   return splitBeats(script).length;
 }
 
+/** Lowercase, strip punctuation, collapse whitespace — so "Best AI tools,
+ *  ranked!" still matches a hook of "The best AI tools ranked". */
+function normalizeForHookMatch(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+}
+
+/**
+ * Does the script open with this hook, in any normalized form? The topic
+ * card's "hook already in script" guard uses this: a generated script that
+ * paraphrases the hook must NOT re-arm the insert button, or clicking it
+ * prepends a near-duplicate opening line.
+ */
+export function scriptStartsWithHook(script: string, hook: string): boolean {
+  const h = normalizeForHookMatch(hook);
+  if (!h) return false;
+  return normalizeForHookMatch(script).startsWith(h);
+}
+
+/**
+ * Is the script exactly the staged hook and nothing else? (One beat whose
+ * normalized text equals the hook.) The live script check uses this to swap
+ * its three "too short" warnings for a single "generate the full script"
+ * hint, instead of scolding a state the topic step just nudged the user
+ * into.
+ */
+export function isHookOnlyScript(script: string, hook: string): boolean {
+  const beats = splitBeats(script);
+  if (beats.length !== 1) return false;
+  const h = normalizeForHookMatch(hook);
+  return h.length > 0 && normalizeForHookMatch(beats[0]) === h;
+}
+
 /** First sentence of the opening paragraph — the hook the viewer hears in
  *  the first seconds. Sentence terminators include CJK/full-width marks. */
 function firstSentence(text: string): string {
