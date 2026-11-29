@@ -13,7 +13,10 @@ Ranked by impact. The script and the footage matter ~10× more than render setti
 
 ## 2. Footage that matches the words
 
-- `match_materials_to_script = true` (seeded default) + **Sequential** concat mode → visuals follow the narrative instead of random order. The biggest coherence win, already on by default.
+- **"Match visuals to script order"** (on by default) → the engine generates terms in narration
+  order, downloads per term in sequence, and forces **sequential** concat — visuals follow the
+  story instead of random order. The biggest coherence win. Turning it off restores the classic
+  random-concat behavior.
 - **Stock sources**: Pexels > Pixabay > Coverr in general quality. Configure two sources so you can switch when one returns weak results for a topic.
 - **Niche topics** are the #1 quality killer: stock libraries rarely have good matches. Fixes, in order of cost:
   1. Broaden the footage terms (edit them in the co-pilot — visual scenes, not abstractions: "city skyline timelapse", not "urbanization").

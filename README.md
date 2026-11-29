@@ -129,9 +129,11 @@ way; leave Base URL empty for native OpenAI.
 
 ## What the UI adds over the raw engine
 
-- **Topic enhancer** — LLM variants of your topic + a hook line + stock-footage-friendly terms; one click to apply.
-- **Script co-pilot** — generate → edit → render, with a live duration estimate. Fixing a weak script *before* the render is the single biggest quality lever (see [docs/QUALITY.md](docs/QUALITY.md)).
-- **Failure-aware states** — engine-offline banner, config-gap preflight, queue-full (429), "engine restarted, record lost" detection, per-stage error cards with retry guidance.
+- **Topic enhancer** — LLM variants of your topic + a hook line (one click inserts it into the script) + stock-footage-friendly terms; one click to apply.
+- **Script co-pilot** — generate → edit → render, with a live duration estimate (language-, pause- and pace-aware). Optional grounding in live web context (Serper). Fixing a weak script *before* the render is the single biggest quality lever (see [docs/QUALITY.md](docs/QUALITY.md)).
+- **Story ordering** — "Match visuals to script order" (default on): terms follow the narration chronologically and clips stay in story order.
+- **Failure-aware states** — engine-offline banner, config-gap preflight, queue-full (429), "engine restarted, record lost" detection, per-stage error cards with retry guidance, engine warning surfacing (e.g. music generation fallback), live AI-generation sub-phases.
+- **Durable history** — task subjects are persisted locally, so finished and failed tasks survive page reloads and engine restarts.
 - **Everything tunable** — language, aspect, voice, video count, script paragraphs, prompt override, material source, clip duration, concat/transition mode, subtitle styling and position, BGM volume — grouped from 2-click simple to full power.
 
 ## Security notes

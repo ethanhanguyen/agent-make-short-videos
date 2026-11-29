@@ -16,6 +16,11 @@ import { TaskCard } from "@/components/TaskCard";
 import { ActivityPanel } from "@/components/ActivityPanel";
 import { LANGUAGES, voicesFor } from "@/lib/voices";
 import { estimateTaskCost, formatCost, type Pricing } from "@/lib/cost";
+import {
+  estimateNarrationSeconds,
+  resolveVoiceProvider,
+} from "@/lib/narration";
+import { DEFAULT_MATCH_MATERIALS_TO_SCRIPT } from "@/lib/constants";
 import type { GenerateTaskRequest, VideoAspect } from "@/lib/mpt";
 import { Alert, describeHelperError } from "@/components/ui";
 
@@ -42,11 +47,9 @@ const SOURCES = [
   { value: "coverr", label: "Coverr (stock, free)" },
 ];
 
-/** Rough narration duration estimate: ~3.2 chars/word → ~2.6 words/sec. */
-function estimateSeconds(script: string): number {
-  const words = script.trim().split(/\s+/).filter(Boolean).length;
-  return Math.round(words / 2.6);
-}
+/** Rough narration duration estimate — language/pause/pace aware. */
+const estimateSeconds = (script: string, voiceRate: number) =>
+  estimateNarrationSeconds(script, { voiceRate });
 
 export default function CreatePage() {
   const [health, setHealth] = useState<Health | null>(null);
@@ -94,6 +97,13 @@ export default function CreatePage() {
   const [fontSize, setFontSize] = useState(64);
   const [subtitlePosition, setSubtitlePosition] = useState("two_thirds_bottom");
   const [bgmVolume, setBgmVolume] = useState(0.2);
+  // Story ordering: visuals follow the script narration (engine forces
+  // sequential concat in this mode). Default on — see docs/QUALITY.md.
+  const [matchScript, setMatchScript] = useState(DEFAULT_MATCH_MATERIALS_TO_SCRIPT);
+  // Optional live-web grounding for the script (one Serper query per run).
+  const [groundContext, setGroundContext] = useState(false);
+  // Why-now context from the applied discovery idea, carried into the script.
+  const [appliedIdea, setAppliedIdea] = useState<Idea | null>(null);
 
   // tasks
   const [tasks, setTasks] = useState<
@@ -119,19 +129,34 @@ export default function CreatePage() {
 
   const refreshTasks = useCallback(async () => {
     try {
-      const r = await fetch("/api/mpt/tasks?size=20", { cache: "no-store" });
+      const [r, idxRes] = await Promise.all([
+        fetch("/api/mpt/tasks?size=20", { cache: "no-store" }),
+        fetch("/api/mpt/tasks-index", { cache: "no-store" }).catch(() => null),
+      ]);
       const json = await r.json();
       const list = (json?.data?.tasks ?? []) as {
         task_id: string;
         state: number;
         created_at?: number;
       }[];
-      // We don't persist subjects engine-side; history shows recent tasks.
-      setTasks(
-        list
-          .filter((t) => t.state !== -1 && t.state !== 1) // active ones stay interactive
-          .map((t) => ({ id: t.task_id, subject: "Video", aspect: "" })),
-      );
+      const index = idxRes
+        ? ((await idxRes.json())?.tasks ?? {}) as Record<string, { subject: string; aspect?: string }>
+        : {};
+      // Merge engine tasks with persisted subjects; terminal tasks (done/
+      // failed) are kept so a page reload doesn't erase history.
+      setTasks((prev) => {
+        const byId = new Map(prev.map((t) => [t.id, t]));
+        for (const t of list) {
+          if (!byId.has(t.task_id)) {
+            byId.set(t.task_id, {
+              id: t.task_id,
+              subject: index[t.task_id]?.subject ?? "Video",
+              aspect: index[t.task_id]?.aspect ?? "",
+            });
+          }
+        }
+        return [...byId.values()];
+      });
     } catch {
       /* engine offline — banner already shows it */
     }
@@ -211,6 +236,12 @@ export default function CreatePage() {
           video_language: language,
           paragraph_number: paragraphNumber,
           video_script_prompt: scriptPrompt,
+          ground_context: groundContext,
+          ...(appliedIdea
+            ? {
+                context_hint: `angle: ${appliedIdea.angle} · why now: ${appliedIdea.heat}`,
+              }
+            : {}),
         }),
       });
       const json = await r.json();
@@ -235,7 +266,11 @@ export default function CreatePage() {
       const r = await fetch("/api/mpt/terms", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ video_subject: topic, video_script: script }),
+        body: JSON.stringify({
+          video_subject: topic,
+          video_script: script,
+          match_materials_to_script: matchScript,
+        }),
       });
       const json = await r.json();
       if (json.error) {
@@ -271,6 +306,7 @@ export default function CreatePage() {
       video_source: source,
       video_clip_duration: clipDuration,
       video_concat_mode: concatMode,
+      match_materials_to_script: matchScript,
       n_threads: 4,
       paragraph_number: paragraphNumber,
       ...(scriptPrompt ? { video_script_prompt: scriptPrompt } : {}),
@@ -303,25 +339,26 @@ export default function CreatePage() {
   };
 
   const blocking = health?.config.filter((c) => !c.ok) ?? [];
-  const est = script ? estimateSeconds(script) : 0;
+  const est = script ? estimateSeconds(script, voiceRate) : 0;
 
   // Live pre-flight cost estimate (only meaningful when pricing is loaded)
   const costEst = useMemo(() => {
     if (!pricing) return null;
+    const seconds = script ? estimateNarrationSeconds(script, { voiceRate }) : undefined;
     return estimateTaskCost(
       {
         video_source: source,
         video_clip_duration: clipDuration,
         paragraph_number: paragraphNumber,
         video_count: videoCount,
+        narration_seconds: seconds,
         script_chars: script.length,
-        script_words: script.trim().split(/\s+/).filter(Boolean).length,
-        voice_provider: "edge",
+        voice_provider: resolveVoiceProvider(voice),
       },
       pricing,
       health?.engine.model ?? "default",
     );
-  }, [pricing, source, clipDuration, paragraphNumber, videoCount, script, health?.engine.model]);
+  }, [pricing, source, clipDuration, paragraphNumber, videoCount, script, voiceRate, voice, health?.engine.model]);
 
   return (
     <div className="mx-auto grid max-w-7xl grid-cols-1 gap-6 px-6 py-6 lg:grid-cols-[420px_1fr]">
@@ -385,7 +422,10 @@ export default function CreatePage() {
               {ideas.map((idea, i) => (
                 <button
                   key={i}
-                  onClick={() => setTopic(idea.subject)}
+                  onClick={() => {
+                    setTopic(idea.subject);
+                    setAppliedIdea(idea); // angle/heat carried into the script
+                  }}
                   className="fade-up block w-full rounded-lg border border-border bg-surface2 px-3 py-2 text-left transition-colors hover:border-accent/50"
                 >
                   <div className="text-[13px] font-medium">{idea.subject}</div>
@@ -417,7 +457,10 @@ export default function CreatePage() {
             maxLength={500}
             placeholder="e.g. How AI is changing everyday life"
             value={topic}
-            onChange={(e) => setTopic(e.target.value)}
+            onChange={(e) => {
+              setTopic(e.target.value);
+              setAppliedIdea(null); // manual edit invalidates the idea context
+            }}
           />
           <div className="mt-2 flex items-center gap-2">
             <Button variant="ghost" onClick={runEnhance} disabled={enhancing || !topic.trim()}>
@@ -438,6 +481,16 @@ export default function CreatePage() {
               {enhance.hook && (
                 <div className="rounded-lg bg-accent/10 px-3 py-2 text-[12px] text-accent">
                   Hook: “{enhance.hook}”
+                  <button
+                    onClick={() =>
+                      setScript((prev) =>
+                        prev.trim() ? `${enhance.hook}\n\n${prev}` : (enhance.hook ?? ""),
+                      )
+                    }
+                    className="ml-2 underline transition-opacity hover:opacity-80"
+                  >
+                    insert into script
+                  </button>
                 </div>
               )}
               {enhance.subjects.map((s, i) => (
@@ -449,12 +502,14 @@ export default function CreatePage() {
                   {s}
                 </button>
               ))}
-              {enhance.terms.length > 0 && terms.length === 0 && (
+              {enhance.terms.length > 0 && (
                 <button
                   onClick={() => setTerms(enhance.terms)}
                   className="text-[11px] text-accent underline"
                 >
-                  + use suggested footage terms ({enhance.terms.length})
+                  {terms.length === 0
+                    ? `+ use suggested footage terms (${enhance.terms.length})`
+                    : `↻ replace footage terms with the suggested ${enhance.terms.length}`}
                 </button>
               )}
             </div>
@@ -605,6 +660,24 @@ export default function CreatePage() {
               options={SOURCES.map((s) => ({ value: s.value, label: s.label }))}
             />
           </div>
+          <div>
+            <Toggle
+              checked={matchScript}
+              onChange={setMatchScript}
+              label="Match visuals to script order"
+            />
+            <p className="mt-1 text-[11px] text-muted">
+              Terms follow the narration chronologically and clips stay in story
+              order. Concat mode is forced sequential while enabled.
+            </p>
+          </div>
+          <div>
+            <Toggle
+              checked={groundContext}
+              onChange={setGroundContext}
+              label="Ground script in live web context (1 Serper query)"
+            />
+          </div>
           <div className="grid grid-cols-2 gap-3">
             <div>
               <Label hint={`${clipDuration}s`}>Clip duration</Label>
@@ -617,10 +690,15 @@ export default function CreatePage() {
               />
             </div>
             <div>
-              <Label>Concat mode</Label>
+              <Label
+                hint={matchScript ? "forced sequential by script matching" : undefined}
+              >
+                Concat mode
+              </Label>
               <Select
                 value={concatMode}
                 onChange={(v) => setConcatMode(v as "random" | "sequential")}
+                disabled={matchScript}
                 options={[
                   { value: "sequential", label: "Sequential (narrative)" },
                   { value: "random", label: "Random" },

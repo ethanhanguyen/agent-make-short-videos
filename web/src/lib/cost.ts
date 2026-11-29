@@ -34,6 +34,8 @@ export const DEFAULT_PRICING: Pricing = {
   serper_per_1k_queries: 1.0,
 };
 
+import { WORDS_PER_SECOND } from "./constants";
+
 export interface EstimateInput {
   video_source?: string;
   video_clip_duration?: number;
@@ -41,6 +43,8 @@ export interface EstimateInput {
   video_count?: number;
   script_chars?: number; // 0/undefined = engine will write the script
   script_words?: number;
+  /** Preferred: measured narration seconds (language/pause/pace aware). */
+  narration_seconds?: number;
   voice_provider?: string; // best-effort; "edge" default
 }
 
@@ -52,7 +56,6 @@ export interface CostBreakdown {
   notes: string[];
 }
 
-const WORDS_PER_SECOND = 2.6; // narration pace
 const CHARS_PER_WORD = 5.5;
 const CHARS_PER_TOKEN = 4;
 
@@ -86,9 +89,10 @@ export function estimateTaskCost(
 
   // --- Materials ---
   const seconds =
-    customScript && input.script_words
+    input.narration_seconds ??
+    (customScript && input.script_words
       ? input.script_words / WORDS_PER_SECOND
-      : 22 * (input.paragraph_number ?? 1);
+      : 22 * (input.paragraph_number ?? 1));
   const clips = Math.max(1, Math.ceil(seconds / (input.video_clip_duration ?? 4)));
   const perSecond = pricing.video_sources_per_second[input.video_source ?? "pexels"] ?? 0;
   const materials = perSecond * (input.video_clip_duration ?? 4) * clips * (input.video_count ?? 1);

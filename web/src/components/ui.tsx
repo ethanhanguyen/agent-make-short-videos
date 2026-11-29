@@ -67,18 +67,21 @@ export function Select({
   onChange,
   options,
   className = "",
+  disabled,
 }: {
   value: string;
   onChange: (v: string) => void;
   options: { value: string; label: string }[];
   className?: string;
+  disabled?: boolean;
 }) {
   return (
     <div className={`relative ${className}`}>
       <select
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        className={`${inputCls} appearance-none pr-8`}
+        disabled={disabled}
+        className={`${inputCls} appearance-none pr-8 disabled:cursor-not-allowed disabled:opacity-55`}
       >
         {options.map((o) => (
           <option key={o.value} value={o.value} className="bg-surface">

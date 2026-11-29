@@ -1,0 +1,68 @@
+// Subject index for engine tasks. The engine keeps task state in memory only
+// (subjects are lost on restart and are not part of the persisted record), so
+// we store a minimal task_id → subject/aspect map in web/data/tasks-index.jsonl
+// at submit time. Survives page reloads and engine restarts; completed/failed
+// tasks keep their real titles in the history list.
+
+import { appendFile, readFile, writeFile } from "fs/promises";
+import path from "path";
+import { logActivity } from "./activity";
+
+const DATA_PATH = path.resolve(process.cwd(), "data", "tasks-index.jsonl");
+const MAX_BYTES = 512 * 1024;
+const MAX_ENTRIES = 500;
+
+export interface TaskIndexEntry {
+  task_id: string;
+  subject: string;
+  aspect?: string;
+  ts: number;
+}
+
+export async function recordTask(
+  entry: Omit<TaskIndexEntry, "ts">,
+): Promise<void> {
+  const line = JSON.stringify({ ...entry, ts: Date.now() }) + "\n";
+  try {
+    await appendFile(DATA_PATH, line, "utf8");
+  } catch (err) {
+    // Never break submission, but never fail silently either.
+    await logActivity({
+      kind: "engine",
+      input: entry.task_id,
+      ok: false,
+      ms: 0,
+      error: `tasks-index write failed: ${err instanceof Error ? err.message : String(err)}`,
+    });
+  }
+}
+
+export async function readTaskIndex(): Promise<Record<string, TaskIndexEntry>> {
+  try {
+    const raw = await readFile(DATA_PATH, "utf8");
+    const map: Record<string, TaskIndexEntry> = {};
+    for (const line of raw.split("\n").filter(Boolean)) {
+      try {
+        const e = JSON.parse(line) as TaskIndexEntry;
+        map[e.task_id] = e; // last write wins
+      } catch {
+        /* skip malformed line */
+      }
+    }
+    return map;
+  } catch {
+    return {};
+  }
+}
+
+/** Trim the index to the newest MAX_ENTRIES records. */
+export async function compactTaskIndex(): Promise<void> {
+  try {
+    const raw = await readFile(DATA_PATH, "utf8");
+    const lines = raw.split("\n").filter(Boolean);
+    if (lines.length <= MAX_ENTRIES) return;
+    await writeFile(DATA_PATH, lines.slice(-MAX_ENTRIES).join("\n") + "\n", "utf8");
+  } catch {
+    /* nothing to compact */
+  }
+}

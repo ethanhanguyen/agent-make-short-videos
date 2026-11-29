@@ -68,21 +68,52 @@ export async function chat(
   }
 }
 
+/** Strip code fences and slice to the outermost JSON object/array bounds. */
+function sliceJson(text: string, open: string, close: string): string {
+  const cleaned = text.replace(/```(?:json)?/g, "").trim();
+  const a = cleaned.indexOf(open);
+  const b = cleaned.lastIndexOf(close);
+  return a !== -1 && b !== -1 ? cleaned.slice(a, b + 1) : "";
+}
+
+/** Parse a JSON object out of an LLM response (tolerates code fences). */
+export function parseJsonObject<T extends Record<string, unknown>>(text: string): T {
+  const s = sliceJson(text, "{", "}");
+  if (!s) return {} as T;
+  try {
+    return JSON.parse(s) as T;
+  } catch {
+    return {} as T;
+  }
+}
+
 /** Parse a JSON array out of an LLM response (tolerates code fences / prose). */
 export function parseJsonArray(text: string): string[] {
-  const cleaned = text.replace(/```(?:json)?/g, "").trim();
-  const start = cleaned.indexOf("[");
-  const end = cleaned.lastIndexOf("]");
-  if (start === -1 || end === -1) {
-    return cleaned
-      .split("\n")
-      .map((l) => l.replace(/^[-*\d.\s]+/, "").trim())
-      .filter(Boolean)
-      .slice(0, 12);
+  const s = sliceJson(text, "[", "]");
+  if (s) {
+    try {
+      const arr = JSON.parse(s);
+      return Array.isArray(arr) ? arr.map(String) : [];
+    } catch {
+      /* fall through to line parsing */
+    }
   }
+  // No valid JSON array — treat non-empty lines as list items (prose fallback).
+  return text
+    .replace(/```(?:json)?/g, "")
+    .split("\n")
+    .map((l) => l.replace(/^[-*\d.\s]+/, "").trim())
+    .filter(Boolean)
+    .slice(0, 12);
+}
+
+/** Parse a JSON array of objects out of an LLM response (code-fence tolerant). */
+export function parseJsonObjectArray<T>(text: string): T[] {
+  const s = sliceJson(text, "[", "]");
+  if (!s) return [];
   try {
-    const arr = JSON.parse(cleaned.slice(start, end + 1));
-    return Array.isArray(arr) ? arr.map(String) : [];
+    const arr = JSON.parse(s);
+    return Array.isArray(arr) ? (arr as T[]) : [];
   } catch {
     return [];
   }

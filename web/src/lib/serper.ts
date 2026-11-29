@@ -2,7 +2,7 @@
 // discovery and research grounding. Optional feature — degrades gracefully.
 
 import { readWebUiSettings } from "./config";
-import { chat } from "./llm";
+import { chat, parseJsonObjectArray } from "./llm";
 import { record } from "./costServer";
 
 const SERPER_URL = "https://google.serper.dev";
@@ -145,14 +145,7 @@ export async function discover(niche: string): Promise<Discovery[]> {
     ],
     { temperature: 0.9, maxTokens: 1200 },
   );
-  const parsed = JSON.parse(
-    (() => {
-      const s = out.replace(/```(?:json)?/g, "").trim();
-      const a = s.indexOf("[");
-      const b = s.lastIndexOf("]");
-      return a !== -1 && b !== -1 ? s.slice(a, b + 1) : "[]";
-    })(),
-  ) as Discovery[];
+  const parsed = parseJsonObjectArray<Discovery>(out);
   return Array.isArray(parsed) ? parsed : [];
 }
 

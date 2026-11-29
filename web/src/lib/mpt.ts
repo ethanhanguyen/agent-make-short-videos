@@ -14,14 +14,19 @@ export const TaskState = {
   PROCESSING: 4,
 } as const;
 
-/** Progress % → pipeline stage label (engine/app/services/task.py). */
+/**
+ * Progress % → ACTIVE stage label. The engine updates progress *after* each
+ * stage completes (app/services/task.py:1805 script→10, :1833 terms→20,
+ * :1859 audio→30, :1911 subtitle→40, :1076 render 50→100), so each window
+ * between two checkpoints is the stage currently running.
+ */
 export const STAGES: { at: number; label: string }[] = [
-  { at: 10, label: "Script" },
+  { at: 5, label: "Script" },
+  { at: 10, label: "Terms" },
   { at: 20, label: "Voiceover" },
   { at: 30, label: "Subtitles" },
   { at: 40, label: "Materials" },
   { at: 50, label: "Rendering" },
-  { at: 100, label: "Done" },
 ];
 
 export function stageForProgress(progress: number): string {
@@ -71,6 +76,23 @@ export interface GenerateTaskRequest {
   n_threads?: number;
   paragraph_number?: number;
   video_script_prompt?: string;
+  match_materials_to_script?: boolean;
+}
+
+/** Non-fatal engine warning (app/services/task.py — e.g. BGM fallback). */
+export interface TaskWarning {
+  code: string;
+  video_index?: number;
+  count?: number;
+  [key: string]: unknown;
+}
+
+/** Live sub-phase published by paid/AI material sources
+ *  (app/services/generation_progress.py). */
+export interface GenerationActivity {
+  phase?: string;
+  provider?: string;
+  [key: string]: unknown;
 }
 
 export interface TaskStatus {
@@ -82,6 +104,8 @@ export interface TaskStatus {
   failed_stage: string | null;
   error: string | null;
   script?: string | null;
+  warnings?: TaskWarning[] | null;
+  generation_activity?: GenerationActivity | null;
   created_at?: number;
   updated_at?: number;
 }
@@ -158,7 +182,12 @@ export const mpt = {
   },
 
   /** Generate stock-footage search terms from a script. */
-  generateTerms(body: { video_subject: string; video_script: string; amount?: number }) {
+  generateTerms(body: {
+    video_subject: string;
+    video_script: string;
+    amount?: number;
+    match_materials_to_script?: boolean;
+  }) {
     return engineFetch<{ data: { video_terms?: string[]; response?: string[] } }>(
       "/api/v1/terms",
       { method: "POST", body: JSON.stringify(body) },

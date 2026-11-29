@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { chat, parseJsonArray } from "@/lib/llm";
+import { chat, parseJsonArray, parseJsonObject } from "@/lib/llm";
 import { logActivity } from "@/lib/activity";
 
 export const dynamic = "force-dynamic";
@@ -34,12 +34,13 @@ export async function POST(req: NextRequest) {
       ],
       { temperature: 0.9, maxTokens: 1000 },
     );
-    let parsed: { subjects?: string[]; terms?: string[]; hook?: string } = {};
-    try {
-      const s = out.replace(/```(?:json)?/g, "").trim();
-      parsed = JSON.parse(s.slice(s.indexOf("{"), s.lastIndexOf("}") + 1));
-    } catch {
-      parsed = { subjects: parseJsonArray(out) };
+    const parsed = parseJsonObject<{
+      subjects?: string[];
+      terms?: string[];
+      hook?: string;
+    }>(out);
+    if (parsed.subjects === undefined) {
+      parsed.subjects = parseJsonArray(out);
     }
     await logActivity({
       kind: "enhance",

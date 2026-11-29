@@ -7,6 +7,7 @@ import {
   TaskState,
   type TaskStatus,
 } from "@/lib/mpt";
+import { WARNING_LABELS } from "@/lib/constants";
 import { Badge, Button, Spinner } from "./ui";
 
 type Phase = "running" | "done" | "failed" | "lost";
@@ -149,6 +150,17 @@ export function TaskCard({
       </div>
 
       {/* body */}
+      {task?.warnings && task.warnings.length > 0 && (
+        <div className="mx-4 mb-3 rounded-lg border border-warn/25 bg-warn/5 px-3 py-2 text-[12px] text-warn/90">
+          {task.warnings.map((w, i) => (
+            <div key={i}>
+              • {WARNING_LABELS[w.code] ?? w.code}
+              {typeof w.video_index === "number" ? ` (video #${w.video_index})` : ""}
+              {typeof w.count === "number" ? ` — ${w.count} clip(s)` : ""}
+            </div>
+          ))}
+        </div>
+      )}
       {phase === "running" && (
         <div className="px-4 pb-4">
           <div className="h-1.5 overflow-hidden rounded-full bg-surface2">
@@ -161,6 +173,14 @@ export function TaskCard({
             <span>{netError ? <span className="text-warn">{netError} — retrying…</span> : `${progress}%`}</span>
             <span className="tabular-nums">{progress}%</span>
           </div>
+          {task?.generation_activity?.phase && (
+            <div className="mt-1 text-[11px] text-muted">
+              {task.generation_activity.provider
+                ? `${task.generation_activity.provider}: `
+                : ""}
+              {task.generation_activity.phase}
+            </div>
+          )}
         </div>
       )}
 

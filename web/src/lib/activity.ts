@@ -11,13 +11,20 @@ const MAX_BYTES = 512 * 1024; // rotate-ish: keep the file small
 
 export interface ActivityEntry {
   ts: number;
-  kind: "discover" | "enhance" | "script" | "terms" | "generate" | "engine";
+  kind:
+    | "discover"
+    | "enhance"
+    | "script"
+    | "terms"
+    | "generate"
+    | "research"
+    | "engine";
   /** input topic / niche — no keys or secrets */
   input?: string;
   ok: boolean;
   ms: number;
   error?: string;
-  meta?: Record<string, string | number>;
+  meta?: Record<string, string | number | boolean>;
 }
 
 export async function logActivity(entry: Omit<ActivityEntry, "ts">): Promise<void> {
