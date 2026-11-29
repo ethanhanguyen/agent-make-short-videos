@@ -292,7 +292,14 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
           appliedAsOf?: string;
         };
         if (typeof saved.topic === "string") setTopic(saved.topic);
-        if (saved.appliedIdea) setAppliedIdea(saved.appliedIdea);
+        const restoredIdea = saved.appliedIdea;
+        if (restoredIdea) {
+          setAppliedIdea(restoredIdea);
+          // Confirm-topic seeds the script with the hook. The script itself
+          // is not persisted, so re-stage the seed on reload to restore the
+          // same post-confirm state (idempotent — never overwrites content).
+          setScript((prev) => (prev.trim() ? prev : restoredIdea.idea.subject));
+        }
         if (typeof saved.appliedAsOf === "string") setAppliedAsOf(saved.appliedAsOf);
         // The restored field text becomes the anchor so the card survives
         // edits that keep it.
@@ -598,6 +605,13 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
         setScript(json.script);
         setScriptStatus("ready");
         setScriptEdited(false);
+        // Beat-aligned terms need beats; the first finished draft is the
+        // first moment terms can be right. Fetch once, only when there are
+        // no curated terms to protect. Explicit script: the closure still
+        // holds the pre-generation textarea.
+        if (beatTerms && !termsEdited && terms.length === 0) {
+          void runTerms(false, json.script);
+        }
         setAudit(json.audit ?? null);
         setFactWarnings(json.factWarnings ?? []);
         setGroundingSourceCount(json.sources?.length ?? 0);
@@ -622,8 +636,11 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
     }
   };
 
-  const runTerms = async (force = false) => {
-    if (!script.trim()) return;
+  /** scriptOverride: the fetch that just produced a fresh draft passes it in —
+   *  the runScript closure still sees the pre-generation textarea. */
+  const runTerms = async (force = false, scriptOverride?: string) => {
+    const scriptText = scriptOverride ?? script;
+    if (!scriptText.trim()) return;
     // Hand-curated terms are work — never overwrite them silently. `force`
     // comes from the inline confirmation, dodging stale-closure state.
     if (termsEdited && !force && !confirmReplaceTerms) {
@@ -642,7 +659,7 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
           // The applied idea's searchable keyword produces better stock
           // searches than the hook sentence (discovery.ts:30 contract).
           ...(appliedIdea ? { keyword: appliedIdea.idea.keyword } : {}),
-          video_script: script,
+          video_script: scriptText,
           match_materials_to_script: matchScript,
           per_paragraph: beatTerms,
         }),
@@ -1248,7 +1265,18 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
           <StepContinue
             label="Confirm topic →"
             disabled={!topic.trim()}
-            onClick={() => advanceTo("basics", "topic")}
+            onClick={() => {
+              // Confirm = the topic step's job is done. Hand the co-pilot its
+              // seed: stage the hook as the opening line. A system action, not
+              // a hand edit — regeneration may replace it without the
+              // overwrite prompt. Idempotent; the manual insert stays as the
+              // fallback after the user clears the textarea.
+              const hook = appliedIdea?.idea.subject;
+              if (hook && !scriptStartsWithHook(script, hook)) {
+                setScript((prev) => (prev.trim() ? `${hook}\n\n${prev}` : hook));
+              }
+              advanceTo("basics", "topic");
+            }}
           />
           {enhanceError && (
             <Alert
@@ -1431,18 +1459,23 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
           <div className="mb-2 flex items-center justify-between gap-2">
             <span className="text-[13px] font-medium">Delivery</span>
             <div className="flex items-center gap-2">
-              {script && (
-                <span
-                  className={`text-[11px] ${est < TARGET_DURATION_MIN_S || est > TARGET_DURATION_MAX_S ? "text-warn" : "text-ok"}`}
-                >
-                  ≈ {est}s narration
-                  {est > TARGET_DURATION_MAX_S
-                    ? " — long for a short"
-                    : est < TARGET_DURATION_MIN_S
-                      ? " — short"
-                      : ""}
-                </span>
-              )}
+              {script &&
+                (isHookOnlyScript(script, appliedIdea?.idea.subject ?? "") ? (
+                  // A staged seed is not a draft — never judge it with the
+                  // quality gate's warn color.
+                  <span className="text-[11px] text-faint">hook staged — no draft yet</span>
+                ) : (
+                  <span
+                    className={`text-[11px] ${est < TARGET_DURATION_MIN_S || est > TARGET_DURATION_MAX_S ? "text-warn" : "text-ok"}`}
+                  >
+                    ≈ {est}s narration
+                    {est > TARGET_DURATION_MAX_S
+                      ? " — long for a short"
+                      : est < TARGET_DURATION_MIN_S
+                        ? " — short"
+                        : ""}
+                  </span>
+                ))}
               <Select
                 className="w-[9.5rem]"
                 value={scriptMode}

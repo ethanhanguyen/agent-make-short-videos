@@ -453,3 +453,114 @@ describe("CreatePage freshness + step confirms", () => {
     expect(body.keyword).toBe("ai agents save money");
   });
 });
+
+describe("CreatePage confirm-topic seed hand-off", () => {
+  const openCopilotBox = () => {
+    fireEvent.click(screen.getByRole("button", { name: /Script co-pilot/ }));
+    return screen.getByPlaceholderText(/Empty = engine writes the script/) as HTMLTextAreaElement;
+  };
+
+  it("confirming the topic stages the hook; the co-pilot treats it as a seed", async () => {
+    seedDiscoverResults(idea());
+    await applyFirstIdea();
+
+    fireEvent.click(screen.getByRole("button", { name: "Confirm topic →" }));
+    const scriptBox = openCopilotBox();
+
+    // The hook arrives pre-staged — no manual insert click needed.
+    expect(scriptBox.value).toBe(idea().idea.subject);
+    expect(screen.getByText(/Only the staged hook is in the script/)).toBeInTheDocument();
+    // Seed state is not judged: neutral chip, never the warn duration badge.
+    expect(screen.getByText("hook staged — no draft yet")).toBeInTheDocument();
+    expect(screen.queryByText(/≈ \d+s narration/)).toBeNull();
+
+    // Re-confirming (or drift edits) never duplicates the seed.
+    fireEvent.click(screen.getByRole("button", { name: /Topic or keyword/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm topic →" }));
+    fireEvent.click(screen.getByRole("button", { name: /Script co-pilot/ }));
+    expect(
+      (screen.getByPlaceholderText(/Empty = engine writes the script/) as HTMLTextAreaElement)
+        .value,
+    ).toBe(idea().idea.subject);
+  });
+
+  it("confirming a typed topic (no discovery idea) leaves the script empty", async () => {
+    seedDiscoverResults(idea());
+    await renderPage();
+    // Steps start collapsed to "discover" — open the topic step first.
+    fireEvent.click(screen.getByRole("button", { name: /Topic or keyword/ }));
+    const textarea = screen.getByPlaceholderText(TOPIC_PLACEHOLDER) as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: "A typed topic with no discovery idea" } });
+    fireEvent.click(screen.getByRole("button", { name: "Confirm topic →" }));
+
+    const scriptBox = openCopilotBox();
+    expect(scriptBox.value).toBe("");
+  });
+
+  it("re-stages the hook after a reload (the script itself is not persisted)", async () => {
+    localStorage.setItem(
+      "create:topic-v1",
+      JSON.stringify({ topic: idea().idea.subject, appliedIdea: idea() }),
+    );
+    seedDiscoverResults(idea());
+    await renderPage();
+
+    const scriptBox = openCopilotBox();
+    expect(scriptBox.value).toBe(idea().idea.subject);
+  });
+
+  it("generating replaces the staged hook and auto-fetches beat-aligned terms once", async () => {
+    seedDiscoverResults(idea());
+    await applyFirstIdea();
+    fireEvent.click(screen.getByRole("button", { name: "Confirm topic →" }));
+    fireEvent.click(screen.getByRole("button", { name: /Script co-pilot/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Generate script/ }));
+    await waitFor(() => screen.getByText(/prompt 420\/2000 chars/));
+
+    // The engine draft replaces the seed.
+    const scriptBox = screen.getByPlaceholderText(
+      /Empty = engine writes the script/,
+    ) as HTMLTextAreaElement;
+    expect(scriptBox.value).toBe("Hook line.\n\nSetup line.");
+
+    // Terms followed the draft — with the draft's text, not the stale hook.
+    await waitFor(() => {
+      if (!fetchMock.mock.calls.some(([u]) => String(u).includes("/api/mpt/terms"))) {
+        throw new Error("terms not auto-fetched");
+      }
+    });
+    const termsCalls = fetchMock.mock.calls.filter(([u]) => String(u).includes("/api/mpt/terms"));
+    expect(termsCalls).toHaveLength(1);
+    const body = JSON.parse(String((termsCalls[0][1] as RequestInit).body)) as {
+      video_script?: string;
+    };
+    expect(body.video_script).toBe("Hook line.\n\nSetup line.");
+  });
+
+  it("auto-terms never fire when curated terms already exist", async () => {
+    seedDiscoverResults(idea());
+    await applyFirstIdea();
+    fireEvent.click(screen.getByRole("button", { name: "Confirm topic →" }));
+    fireEvent.click(screen.getByRole("button", { name: /Script co-pilot/ }));
+
+    // Hand-curate one term first.
+    fireEvent.change(screen.getByPlaceholderText("Add the first footage term…"), {
+      target: { value: "city skyline timelapse" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "+" }));
+
+    // Curated terms arm the overwrite guard — confirm the regeneration.
+    fireEvent.click(screen.getByRole("button", { name: /Generate script/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Yes, regenerate" }));
+    await waitFor(() => screen.getByText(/prompt 420\/2000 chars/));
+    expect(scriptBoxValue()).toBe("Hook line.\n\nSetup line.");
+    expect(
+      fetchMock.mock.calls.filter(([u]) => String(u).includes("/api/mpt/terms")),
+    ).toHaveLength(0);
+  });
+});
+
+function scriptBoxValue(): string {
+  return (screen.getByPlaceholderText(/Empty = engine writes the script/) as HTMLTextAreaElement)
+    .value;
+}
