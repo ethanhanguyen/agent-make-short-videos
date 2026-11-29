@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   mpt,
   stageForProgress,
@@ -12,6 +12,11 @@ import { describeTaskError } from "@/lib/taskErrors";
 import { Badge, Button, Spinner } from "./ui";
 
 type Phase = "running" | "done" | "failed" | "lost";
+
+/** Task lifecycle phase — exported so the page can derive layout state
+ *  (e.g. the adaptive grid) from the same poll the card already runs,
+ *  without duplicate fetching. */
+export type TaskPhase = Phase;
 
 function phaseOf(t: TaskStatus | null, lost: boolean): Phase {
   if (lost) return "lost";
@@ -28,6 +33,7 @@ export function TaskCard({
   estCost,
   onDeleted,
   autoOpen,
+  onPhaseChange,
 }: {
   taskId: string;
   subject: string;
@@ -35,6 +41,9 @@ export function TaskCard({
   estCost?: string;
   onDeleted?: () => void;
   autoOpen?: boolean;
+  /** Lifecycle phase change (running/done/failed/lost) reported to the page —
+   *  reuses this card's poll; the page never polls tasks itself. */
+  onPhaseChange?: (phase: Phase) => void;
 }) {
   const [task, setTask] = useState<TaskStatus | null>(null);
   const [lost, setLost] = useState(false);
@@ -97,6 +106,14 @@ export function TaskCard({
   }, []);
 
   const phase = phaseOf(task, lost);
+
+  // Report phase transitions once per change — the page derives layout
+  // (adaptive grid) and "is something rendering" state from this.
+  const onPhaseChangeRef = useRef(onPhaseChange);
+  onPhaseChangeRef.current = onPhaseChange;
+  useEffect(() => {
+    onPhaseChangeRef.current?.(phase);
+  }, [phase]);
   const progress = task?.progress ?? 0;
   const videos = task?.videos ?? [];
   const videoUrl = videos[activeVideo] ? mpt.streamUrl(videos[activeVideo]) : null;

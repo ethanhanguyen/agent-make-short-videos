@@ -35,6 +35,32 @@ describe("describeTaskError", () => {
     expect(hint.action).toEqual({ label: "Fix in Settings", href: "/settings" });
   });
 
+  it("live probe ok: footage exists → stale engine config, restart fixes it", () => {
+    // The web preflight reads config.toml live; the engine reads it at
+    // startup. A key added after engine start passes preflight, then the
+    // engine runs WITHOUT it and fails with the generic message — while a
+    // live probe with the same key finds footage. Restart, not a new key.
+    const hint = describeTaskError(
+      "failed to download video materials from pexels",
+      "materials",
+      { source: "pexels", sourceKeyed: true, alternative: null, live: "ok" },
+    );
+    expect(hint.message).toContain("Live check found Pexels footage");
+    expect(hint.message).toContain("engine reads its config at startup");
+    expect(hint.message).toContain("Restart, then resubmit");
+  });
+
+  it("live probe failed: key rejected or provider unreachable", () => {
+    const hint = describeTaskError(
+      "failed to download video materials from pixabay",
+      "materials",
+      { source: "pixabay", sourceKeyed: true, alternative: "coverr", live: "failed" },
+    );
+    expect(hint.message).toContain("rejected the configured API key or was unreachable");
+    expect(hint.message).toContain("Replace the key in Settings");
+    expect(hint.action).toEqual({ label: "Fix in Settings", href: "/settings" });
+  });
+
   it("derives the source from the error when no enrichment is attached", () => {
     // Older tasks / proxy down → neutral wording that is TRUE for both causes
     // (the engine uses one error string for "key missing" and "0 results").

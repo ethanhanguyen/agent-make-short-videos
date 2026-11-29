@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { chat, parseJsonArray, parseJsonObject } from "@/lib/llm";
 import { logActivity } from "@/lib/activity";
+import { ENHANCE_SUBJECT_COUNT, ENHANCE_LLM_MAX_TOKENS } from "@/lib/constants";
 
 export const dynamic = "force-dynamic";
 
@@ -25,14 +26,16 @@ export async function POST(req: NextRequest) {
         {
           role: "system",
           content:
-            'You optimize short-video topics for an automated video pipeline. Reply ONLY as JSON: {"subjects": ["..."], "terms": ["..."], "hook": "..."}. "subjects": 5 improved variants of the topic — specific, curiosity-driven, under 80 chars, natural for narration. "terms": 5-8 VISUAL stock-footage search phrases (concrete scenes, objects, actions — e.g. "city skyline timelapse", NOT abstract nouns). "hook": one punchy opening line. All in the same language as the topic unless told otherwise.',
+            'You optimize short-video topics for an automated video pipeline. Reply ONLY as JSON: {"subjects": ["..."], "terms": ["..."], "hook": "..."}. '
+            + `"subjects": ${ENHANCE_SUBJECT_COUNT} improved variants of the topic — specific, curiosity-driven, under 80 chars, natural for narration. `
+            + '"terms": 5-8 VISUAL stock-footage search phrases (concrete scenes, objects, actions — e.g. "city skyline timelapse", NOT abstract nouns). "hook": one punchy opening line. All in the same language as the topic unless told otherwise.',
         },
         {
           role: "user",
           content: `Topic/keyword: "${topic.trim()}"${language ? `\nTarget video language: ${language}` : ""}`,
         },
       ],
-      { temperature: 0.9, maxTokens: 1000 },
+      { temperature: 0.9, maxTokens: ENHANCE_LLM_MAX_TOKENS },
     );
     const parsed = parseJsonObject<{
       subjects?: string[];

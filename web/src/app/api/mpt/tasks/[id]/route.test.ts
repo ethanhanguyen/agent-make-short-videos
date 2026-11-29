@@ -9,20 +9,30 @@ vi.mock("@/lib/mpt", () => ({
 }));
 vi.mock("@/lib/config", () => ({
   sourceKeyStatus: vi.fn(),
+  readEngineConfig: vi.fn(),
+  sourceKeyField: vi.fn((s: string) => `${s}_api_keys`),
 }));
+vi.mock("@/lib/footage", () => ({ probeIdeas: vi.fn() }));
+vi.mock("@/lib/tasksIndex", () => ({ readTaskIndex: vi.fn() }));
 vi.mock("@/lib/activity", () => ({ logActivity: vi.fn() }));
 
 import { GET, DELETE } from "./route";
 import { mpt, TaskState } from "@/lib/mpt";
-import { sourceKeyStatus } from "@/lib/config";
+import { sourceKeyStatus, readEngineConfig, sourceKeyField } from "@/lib/config";
+import { probeIdeas } from "@/lib/footage";
+import { readTaskIndex } from "@/lib/tasksIndex";
 
 const getTaskMock = vi.mocked(mpt.getTask);
 const statusMock = vi.mocked(sourceKeyStatus);
+const cfgMock = vi.mocked(readEngineConfig);
+const probeMock = vi.mocked(probeIdeas);
+const indexMock = vi.mocked(readTaskIndex);
+const fieldMock = vi.mocked(sourceKeyField) as unknown as ReturnType<typeof vi.fn>;
 
-function failedTask(error: string) {
+function failedTask(error: string, id = "t1") {
   return {
     data: {
-      task_id: "t1",
+      task_id: id,
       state: TaskState.FAILED,
       progress: 40,
       videos: null,
@@ -33,18 +43,75 @@ function failedTask(error: string) {
   };
 }
 
+/** Call GET with a per-test task id (the verified-once set is module state). */
+function get(id: string) {
+  return GET(new Request("http://x") as never, { params: Promise.resolve({ id }) });
+}
+
 beforeEach(() => {
   getTaskMock.mockReset();
   statusMock.mockReset();
+  probeMock.mockReset();
+  indexMock.mockReset();
+  cfgMock.mockReset();
+  cfgMock.mockResolvedValue({
+    coverr_api_keys: "cv-key",
+  } as never);
+  fieldMock.mockReturnValue("coverr_api_keys");
+  indexMock.mockResolvedValue({
+    t1: { task_id: "t1", subject: "ocean waves", terms: ["ocean waves drone"], ts: 0 },
+    t2: { task_id: "t2", subject: "ocean waves", terms: ["ocean waves drone"], ts: 0 },
+    t3: { task_id: "t3", subject: "ocean waves", terms: ["ocean waves drone"], ts: 0 },
+    t4: { task_id: "t4", subject: "ocean waves", terms: ["ocean waves drone"], ts: 0 },
+  });
 });
 
 describe("GET /api/mpt/tasks/[id] material enrichment", () => {
-  it("attaches keyed=true when the source key is present (0-results case)", async () => {
-    getTaskMock.mockResolvedValue(failedTask("failed to download video materials from coverr") as never);
+  it("attaches keyed=true + live probe outcome (0-results case)", async () => {
+    getTaskMock.mockResolvedValue(failedTask("failed to download video materials from coverr", "t1") as never);
     statusMock.mockResolvedValue({ ok: true, gated: true, keyPresent: true, alternative: "pixabay" });
-    const res = await GET(new Request("http://x") as never, { params: Promise.resolve({ id: "t1" }) });
-    const json = (await res.json()) as { data: { material?: { source: string; sourceKeyed: boolean; alternative?: string } } };
-    expect(json.data.material).toEqual({ source: "coverr", sourceKeyed: true, alternative: "pixabay" });
+    probeMock.mockResolvedValue({ probes: new Map([["ocean waves drone", { state: "empty", clips: 0, term: "ocean waves drone" }]]), failures: [] });
+    const res = await get("t1");
+    const json = (await res.json()) as { data: { material?: { source: string; sourceKeyed: boolean; alternative?: string; live?: string } } };
+    expect(json.data.material).toEqual({
+      source: "coverr",
+      sourceKeyed: true,
+      alternative: "pixabay",
+      live: "empty",
+    });
+    // The probe used the task's own first term, not the subject.
+    expect(probeMock.mock.calls[0][0]).toEqual(["ocean waves drone"]);
+  });
+
+  it("live probe ok while the engine failed → stale in-memory config", async () => {
+    getTaskMock.mockResolvedValue(failedTask("failed to download video materials from pexels", "t2") as never);
+    statusMock.mockResolvedValue({ ok: true, gated: true, keyPresent: true, alternative: null });
+    cfgMock.mockResolvedValue({ pexels_api_keys: "pk" } as never);
+    fieldMock.mockReturnValue("pexels_api_keys");
+    probeMock.mockResolvedValue({ probes: new Map([["ocean waves drone", { state: "ok", clips: 12, term: "ocean waves drone" }]]), failures: [] });
+    const res = await get("t2");
+    const json = (await res.json()) as { data: { material?: { live?: string } } };
+    expect(json.data.material?.live).toBe("ok");
+  });
+
+  it("live probe failure → key rejected/unreachable", async () => {
+    getTaskMock.mockResolvedValue(failedTask("failed to download video materials from pexels", "t3") as never);
+    statusMock.mockResolvedValue({ ok: true, gated: true, keyPresent: true, alternative: null });
+    cfgMock.mockResolvedValue({ pexels_api_keys: "pk" } as never);
+    fieldMock.mockReturnValue("pexels_api_keys");
+    probeMock.mockResolvedValue({ probes: new Map(), failures: ["ocean waves drone"] });
+    const res = await get("t3");
+    const json = (await res.json()) as { data: { material?: { live?: string } } };
+    expect(json.data.material?.live).toBe("failed");
+  });
+
+  it("probes once per task, not on every poll", async () => {
+    getTaskMock.mockResolvedValue(failedTask("failed to download video materials from coverr", "t4") as never);
+    statusMock.mockResolvedValue({ ok: true, gated: true, keyPresent: true, alternative: null });
+    probeMock.mockResolvedValue({ probes: new Map([["ocean waves drone", { state: "empty", clips: 0, term: "ocean waves drone" }]]), failures: [] });
+    await get("t4");
+    await get("t4");
+    expect(probeMock).toHaveBeenCalledTimes(1);
   });
 
   it("attaches keyed=false when the key is missing (task 951e7036 case)", async () => {

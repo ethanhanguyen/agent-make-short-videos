@@ -3,15 +3,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Button,
-  Collapsible,
   Label,
   Select,
   Spinner,
+  StepAccordion,
   TextArea,
   TextInput,
   Toggle,
 } from "@/components/ui";
-import { TaskCard } from "@/components/TaskCard";
+import { TaskCard, type TaskPhase } from "@/components/TaskCard";
 import { ActivityPanel } from "@/components/ActivityPanel";
 import { LANGUAGES, voicesFor } from "@/lib/voices";
 import { estimateTaskCost, formatCost, type Pricing } from "@/lib/cost";
@@ -20,8 +20,12 @@ import {
   resolveVoiceProvider,
 } from "@/lib/narration";
 import {
+  CREATE_GRID_IDLE,
+  CREATE_GRID_RENDERING,
   DEFAULT_VOICE_RATE,
   DEFAULT_MATCH_MATERIALS_TO_SCRIPT,
+  DISCOVERY_EVIDENCE_MAX_CHARS,
+  DISCOVERY_EVIDENCE_MAX_TITLES,
   MAX_PARAGRAPH_OPTION,
   MAX_TERMS_UI,
   TARGET_DURATION_MAX_S,
@@ -31,11 +35,16 @@ import {
   VOICE_RATE_MIN,
 } from "@/lib/constants";
 import type { ScriptMode } from "@/lib/scriptPrompts";
-import { VARIANT_HINTS } from "@/lib/scriptPrompts";
+import {
+  composeUserScriptPrompt,
+  FOOTAGE_TERMS_HINT,
+  QUALITY_CRITERIA,
+  SCRIPT_MODE_HINTS,
+  VARIANT_HINTS,
+} from "@/lib/scriptPrompts";
 import { checkNarrativeScript, countParagraphs } from "@/lib/scriptCheck";
 import { DiscoverPanel } from "@/components/DiscoverPanel";
-import type { DiscoveryIdea } from "@/lib/discovery";
-import { CONTEXT_HINT_MAX_CHARS } from "@/lib/constants";
+import type { ScoredIdea } from "@/lib/discovery";
 import type { GenerateTaskRequest, VideoAspect } from "@/lib/mpt";
 import { Alert, describeHelperError } from "@/components/ui";
 
@@ -60,6 +69,30 @@ const SOURCES = [
 /** Rough narration duration estimate — language/pause/pace aware. */
 const estimateSeconds = (script: string, voiceRate: number) =>
   estimateNarrationSeconds(script, { voiceRate });
+
+/** Create-page steps, in execution order. One open at a time. */
+type CreateStep = "discover" | "topic" | "basics" | "copilot" | "advanced";
+
+/** Single builder for the discovery context hint — used by BOTH the single
+ *  script path and the variants path (previously duplicated inline). Carries
+ *  the applied idea's hook/angle/why-now PLUS the matched news titles (the
+ *  factual evidence that ranked it), capped for the script route's hint clamp. */
+function buildContextHint(scored: ScoredIdea | null): string | undefined {
+  if (!scored) return undefined;
+  const { idea, evidence } = scored;
+  const news = evidence.news
+    .slice(0, DISCOVERY_EVIDENCE_MAX_TITLES)
+    .join(" | ")
+    .slice(0, DISCOVERY_EVIDENCE_MAX_CHARS);
+  return [
+    `hook: ${idea.subject}`,
+    `angle: ${idea.angle}`,
+    `why now: ${idea.heat}`,
+    news ? `evidence: ${news}` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
 
 export default function CreatePage() {  const [health, setHealth] = useState<Health | null>(null);
   const [pricing, setPricing] = useState<Pricing | null>(null);
@@ -150,8 +183,24 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
   // Optional live-web grounding for the script (one Serper query per run).
   const [groundContext, setGroundContext] = useState(false);
   // Why-now context from the applied discovery idea, carried into the script.
-  // The applied keyword IS the topic; subject/angle/heat only steer the hook.
-  const [appliedIdea, setAppliedIdea] = useState<DiscoveryIdea | null>(null);
+  // The applied keyword IS the topic; subject/angle/heat/evidence only steer
+  // the hook. Applied state lives here, cleared on manual edit.
+  const [appliedIdea, setAppliedIdea] = useState<ScoredIdea | null>(null);
+  // User prompt add-ons (co-pilot section): a not-to-do list and opt-in
+  // quality bars, composed with the Advanced override into one user block.
+  const [avoid, setAvoid] = useState("");
+  const [criteria, setCriteria] = useState<string[]>([]);
+
+  // Create-page steps: exactly one open at a time (null = all collapsed).
+  const [openStep, setOpenStep] = useState<CreateStep | null>("discover");
+  const toggleStep = (step: CreateStep) =>
+    setOpenStep((cur) => (cur === step ? null : step));
+
+  // Task phases reported by TaskCard (single source: the card's own poll).
+  const [taskPhases, setTaskPhases] = useState<Record<string, TaskPhase>>({});
+  const reportPhase = useCallback((id: string, phase: TaskPhase) => {
+    setTaskPhases((prev) => (prev[id] === phase ? prev : { ...prev, [id]: phase }));
+  }, []);
 
   // tasks
   const [tasks, setTasks] = useState<
@@ -286,6 +335,7 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
     if (!topic.trim()) return;
     setScriptStatus("loading");
     setScriptError(null);
+    const contextHint = buildContextHint(appliedIdea);
     try {
       const r = await fetch("/api/mpt/script", {
         method: "POST",
@@ -294,17 +344,11 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
           video_subject: topic,
           video_language: language,
           paragraph_number: paragraphNumber,
-          video_script_prompt: scriptPrompt,
+          video_script_prompt: composedUserPrompt,
           ground_context: groundContext,
           mode: scriptMode,
           voice_rate: voiceRate,
-          ...(appliedIdea
-            ? {
-                context_hint:
-                  `hook: ${appliedIdea.subject} · angle: ${appliedIdea.angle}` +
-                  ` · why now: ${appliedIdea.heat}`,
-              }
-            : {}),
+          ...(contextHint ? { context_hint: contextHint } : {}),
         }),
       });
       const json = await r.json();
@@ -425,6 +469,7 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
     if (!topic.trim() || variantsLoading) return;
     setVariantsLoading(true);
     setVariantsError(null);
+    const contextHint = buildContextHint(appliedIdea);
     setVariants(
       VARIANT_HINTS.map((v) => ({
         id: v.id,
@@ -446,18 +491,12 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
               video_subject: topic,
               video_language: language,
               paragraph_number: paragraphNumber,
-              video_script_prompt: scriptPrompt,
+              video_script_prompt: composedUserPrompt,
               ground_context: groundContext,
               mode: scriptMode,
               voice_rate: voiceRate,
               variant_hint: v.id,
-              ...(appliedIdea
-                ? {
-                    context_hint:
-                      `hook: ${appliedIdea.subject} · angle: ${appliedIdea.angle}` +
-                      ` · why now: ${appliedIdea.heat}`,
-                  }
-                : {}),
+              ...(contextHint ? { context_hint: contextHint } : {}),
             }),
           }).then(async (r) => {
             const j = await r.json();
@@ -573,7 +612,7 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
       n_threads: 4,
       paragraph_number: paragraphNumber,
       reedit: reediting,
-      ...(scriptPrompt ? { video_script_prompt: scriptPrompt } : {}),
+      ...(composedUserPrompt ? { video_script_prompt: composedUserPrompt } : {}),
     };
     try {
       const r = await fetch("/api/mpt/generate", {
@@ -605,6 +644,20 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
   const blocking = health?.config.filter((c) => !c.ok) ?? [];
   const est = script ? estimateSeconds(script, voiceRate) : 0;
 
+  // One composed user prompt: Advanced override + not-to-do list + quality
+  // bars. Every script path (single, variants) and the submit share it.
+  const composedUserPrompt = useMemo(
+    () => composeUserScriptPrompt(scriptPrompt, avoid, criteria),
+    [scriptPrompt, avoid, criteria],
+  );
+  const promptOverBudget = composedUserPrompt.length > USER_PROMPT_BUDGET_CHARS;
+
+  // Any task currently rendering → the form collapses to a sidebar (P6 grid).
+  const anyTaskRunning = useMemo(
+    () => Object.values(taskPhases).some((p) => p === "running"),
+    [taskPhases],
+  );
+
   // Live structural gate for narrative scripts — recomputed on every edit
   // (pure, local), so warnings never go stale after the user changes the text.
   const scriptIssues = useMemo(
@@ -635,7 +688,11 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
   }, [pricing, source, clipDuration, paragraphNumber, videoCount, script, voiceRate, voice, health?.engine.model]);
 
   return (
-    <div className="mx-auto grid max-w-7xl grid-cols-1 gap-6 px-6 py-6 lg:grid-cols-[420px_1fr]">
+    <div
+      className={`mx-auto grid max-w-7xl grid-cols-1 gap-6 px-6 py-6 ${
+        anyTaskRunning ? CREATE_GRID_RENDERING : CREATE_GRID_IDLE
+      }`}
+    >
       {/* ── Left: create form ─────────────────────────────── */}
       <div className="space-y-4 lg:sticky lg:top-20 lg:max-h-[calc(100vh-6rem)] lg:overflow-y-auto lg:pr-2">
         {health && !health.engine.ok && (
@@ -658,23 +715,41 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
           </div>
         )}
 
-        {/* Discover */}
-        <DiscoverPanel
-          serperOk={serperOk}
-          appliedKeyword={appliedIdea?.keyword ?? null}
-          source={source}
-          aspect={aspect}
-          onApply={(scored) => {
-            // The searchable keyword becomes the topic (drives script seed +
-            // footage terms); the hook-title/angle ride along as why-now
-            // context. Applied state lives here, cleared on manual edit.
-            setTopic(scored.idea.keyword);
-            setAppliedIdea(scored.idea);
-          }}
-        />
+        {/* Step 1 — Discover (one step open at a time; ✓ once an idea applied) */}
+        <StepAccordion
+          step="discover"
+          title="Discover trending topics"
+          complete={appliedIdea ? true : undefined}
+          open={openStep === "discover"}
+          onToggle={() => toggleStep("discover")}
+        >
+          <DiscoverPanel
+            embedded
+            serperOk={serperOk}
+            appliedKeyword={appliedIdea?.idea.keyword ?? null}
+            source={source}
+            aspect={aspect}
+            onApply={(scored) => {
+              // The searchable keyword becomes the topic (drives script seed +
+              // footage terms); hook/angle/why-now/evidence ride along as
+              // why-now context. Applying enables web grounding (the user can
+              // untoggle) and advances to the next step.
+              setTopic(scored.idea.keyword);
+              setAppliedIdea(scored);
+              setGroundContext(true);
+              setOpenStep("topic");
+            }}
+          />
+        </StepAccordion>
 
-        {/* Topic */}
-        <div className="rounded-xl border border-border bg-surface p-4">
+        {/* Step 2 — Topic */}
+        <StepAccordion
+          step="topic"
+          title="Topic or keyword *"
+          complete={topic.trim().length > 0}
+          open={openStep === "topic"}
+          onToggle={() => toggleStep("topic")}
+        >
           <Label hint={`${topic.length}/500`}>Topic or keyword *</Label>
           <TextArea
             rows={2}
@@ -701,7 +776,7 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
             </Alert>
           )}
           {enhance && (
-            <div className="mt-3 space-y-1.5">
+            <div className="mt-3 max-h-72 space-y-1.5 overflow-y-auto pr-1" role="list" aria-label="Topic suggestions">
               {enhance.hook && (
                 <div className="rounded-lg bg-accent/10 px-3 py-2 text-[12px] text-accent">
                   Hook: “{enhance.hook}”
@@ -741,10 +816,15 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
               )}
             </div>
           )}
-        </div>
+        </StepAccordion>
 
-        {/* Basics */}
-        <div className="rounded-xl border border-border bg-surface p-4">
+        {/* Step 3 — Basics (defaults are always valid: neutral badge) */}
+        <StepAccordion
+          step="basics"
+          title="Basics"
+          open={openStep === "basics"}
+          onToggle={() => toggleStep("basics")}
+        >
           <div className="grid grid-cols-2 gap-3">
             <div>
               <Label>Language</Label>
@@ -804,17 +884,23 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
               className="w-full accent-[var(--color-accent)]"
             />
           </div>
-        </div>
+        </StepAccordion>
 
-        {/* Co-pilot */}
-        <div className="rounded-xl border border-border bg-surface p-4">
+        {/* Step 4 — Script co-pilot (✓ once a script exists) */}
+        <StepAccordion
+          step="copilot"
+          title="Script co-pilot"
+          complete={script.trim().length > 0}
+          open={openStep === "copilot"}
+          onToggle={() => toggleStep("copilot")}
+        >
           {editNotice && (
             <Alert tone="info" className="mb-3">
               {editNotice}
             </Alert>
           )}
           <div className="mb-2 flex items-center justify-between gap-2">
-            <span className="text-[13px] font-medium">Script co-pilot</span>
+            <span className="text-[13px] font-medium">Delivery</span>
             <div className="flex items-center gap-2">
               {script && (
                 <span
@@ -839,6 +925,9 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
               />
             </div>
           </div>
+          <p className="-mt-1 mb-2 text-[11px] leading-relaxed text-muted">
+            {SCRIPT_MODE_HINTS[scriptMode]}
+          </p>
           <TextArea
             rows={script ? 6 : 3}
             placeholder="Empty = engine writes the script. Click Generate to draft one, then edit before rendering."
@@ -1073,10 +1162,62 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
               +
             </Button>
           </form>
-        </div>
+          <p className="mt-1 text-[11px] leading-relaxed text-muted">{FOOTAGE_TERMS_HINT}</p>
 
-        {/* Advanced */}
-        <Collapsible title="Advanced options">
+          {/* Not-to-do list + quality bars — composed with the Advanced
+              override into one user prompt block (budget shown live). */}
+          <div className="mt-3 border-t border-border pt-3">
+            <Label hint={`${composedUserPrompt.length}/${USER_PROMPT_BUDGET_CHARS} chars`}>
+              Not-to-do list
+            </Label>
+            <TextInput
+              placeholder="e.g. no clichés, no statistics, never say “in today's world”"
+              value={avoid}
+              onChange={(e) => setAvoid(e.target.value)}
+              maxLength={USER_PROMPT_BUDGET_CHARS}
+            />
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {QUALITY_CRITERIA.map((c) => {
+                const on = criteria.includes(c.id);
+                return (
+                  <button
+                    key={c.id}
+                    title={c.block}
+                    onClick={() =>
+                      setCriteria((cur) =>
+                        on ? cur.filter((x) => x !== c.id) : [...cur, c.id],
+                      )
+                    }
+                    aria-pressed={on}
+                    className={`rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                      on
+                        ? "border-accent/50 bg-accent/10 text-accent"
+                        : "border-border text-muted hover:border-accent/40"
+                    }`}
+                  >
+                    {on ? "✓ " : "+ "}
+                    {c.label}
+                  </button>
+                );
+              })}
+            </div>
+            {promptOverBudget && (
+              <Alert tone="warn" className="mt-2">
+                Composed script prompt is {composedUserPrompt.length} chars — over the{" "}
+                {USER_PROMPT_BUDGET_CHARS} budget (override + not-to-do + quality bars). The
+                generator drops lowest-priority blocks first; trim here to keep control.
+              </Alert>
+            )}
+          </div>
+        </StepAccordion>
+
+        {/* Step 5 — Advanced (neutral: no completion contract) */}
+        <StepAccordion
+          step="advanced"
+          title="Advanced options"
+          open={openStep === "advanced"}
+          onToggle={() => toggleStep("advanced")}
+        >
           <div>
             <Label
               hint={
@@ -1201,7 +1342,7 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
               className="w-full accent-[var(--color-accent)]"
             />
           </div>
-        </Collapsible>
+        </StepAccordion>
 
         <Button
           variant="primary"
@@ -1249,7 +1390,16 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
             aspect={t.aspect}
             estCost={t.est}
             autoOpen={i === 0}
-            onDeleted={() => setTasks((list) => list.filter((x) => x.id !== t.id))}
+            onPhaseChange={(phase) => reportPhase(t.id, phase)}
+            onDeleted={() => {
+              setTasks((list) => list.filter((x) => x.id !== t.id));
+              setTaskPhases((prev) => {
+                if (!(t.id in prev)) return prev;
+                const next = { ...prev };
+                delete next[t.id];
+                return next;
+              });
+            }}
           />
         ))}
       </div>

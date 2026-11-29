@@ -61,6 +61,19 @@ if (NARRATIVE_SYSTEM_PROMPT.length > ENGINE_MAX_SYSTEM_PROMPT_CHARS) {
 
 export type ScriptMode = "narrative" | "explainer";
 
+/** One-line explanation per mode, shown next to the mode picker so the
+ *  difference is visible without reading the docs. */
+export const SCRIPT_MODE_HINTS: Record<ScriptMode, string> = {
+  narrative:
+    "Story beats: hook → setup → escalation → twist → payoff, one visual paragraph per beat, with a live structure check.",
+  explainer:
+    "Plain explanation in the engine's default style — no enforced beat structure, no structure warnings.",
+};
+
+/** Best-practice hint shown under the footage-terms editor. */
+export const FOOTAGE_TERMS_HINT =
+  "Concrete visible scenes work best — “city skyline timelapse”, not “beauty”. One term per beat, ≤5 words, and it must exist as vertical stock clips.";
+
 /** Structural angle hints that make script "versions" genuinely diverge even
  *  with a deterministic LLM (the engine script call exposes no temperature
  *  knob on our path). Each hint steers the narrative opening strategy while
@@ -90,3 +103,50 @@ export const VARIANT_HINTS: { id: string; label: string; hint: string }[] = [
  *  Hints are static strings (~200 chars each) so the cap is a guard, not a
  *  constraint the flow can hit. */
 export const VARIANT_HINT_MAX_CHARS = 400;
+
+/** Prefix for the user's "not-to-do" list inside the script prompt. */
+export const AVOID_RULES_PREFIX = "Never do: ";
+/** Separator between the user's own prompt text and the structured add-ons
+ *  (avoid list, quality criteria) composed client-side into one user block. */
+export const USER_PROMPT_ADDON_SEPARATOR = "\n";
+
+/** Optional quality bars the user can opt into; each becomes one instruction
+ *  line in the script prompt. Fixed wording — single source of truth here,
+ *  never inline in components. */
+export const QUALITY_CRITERIA: { id: string; label: string; block: string }[] = [
+  {
+    id: "factual",
+    label: "Factual",
+    block:
+      "Only state facts that are verifiable or clearly framed as opinion; never invent statistics, quotes, names or dates.",
+  },
+  {
+    id: "authentic",
+    label: "Authentic",
+    block:
+      "Sound like a real person talking to one viewer: no marketing speak, no hype words, no fake urgency.",
+  },
+  {
+    id: "viral",
+    label: "Viral",
+    block:
+      "Optimize for retention: front-load curiosity in the hook, make every beat earn the next, land a shareable payoff.",
+  },
+];
+
+/** Compose the user script prompt from the free-text override, the not-to-do
+ *  list and the selected quality bars. Pure — the route treats the result as
+ *  one user block under USER_PROMPT_BUDGET_CHARS. */
+export function composeUserScriptPrompt(
+  userPrompt: string,
+  avoid: string,
+  criteriaIds: string[],
+): string {
+  const parts: string[] = [];
+  if (userPrompt.trim()) parts.push(userPrompt.trim());
+  if (avoid.trim()) parts.push(`${AVOID_RULES_PREFIX}${avoid.trim()}`);
+  for (const c of QUALITY_CRITERIA) {
+    if (criteriaIds.includes(c.id)) parts.push(c.block);
+  }
+  return parts.join(USER_PROMPT_ADDON_SEPARATOR);
+}

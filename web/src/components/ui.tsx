@@ -2,7 +2,7 @@
 
 // Small hand-rolled UI primitives (shadcn-style API, no dependency).
 
-import { createContext, useContext, useState, type ReactNode } from "react";
+import { type ReactNode } from "react";
 
 export function Button({
   children,
@@ -125,40 +125,53 @@ export function Badge({
   );
 }
 
-const CollapsibleCtx = createContext<{ open: boolean; toggle: () => void }>({
-  open: false,
-  toggle: () => {},
-});
-
-export function Collapsible({
+/** Controlled step accordion for the create page: exactly one step is open
+ *  at a time (the parent owns `openStep`), and each header shows a completion
+ *  badge — ✓ (green), a muted dot (incomplete) or nothing (neutral steps like
+ *  Advanced that have no completion contract). */
+export function StepAccordion({
   title,
+  step,
+  complete,
+  open,
+  onToggle,
   children,
-  defaultOpen = false,
 }: {
   title: string;
+  /** Stable step id (aria + tests). */
+  step: string;
+  /** true = ✓, false = "to do" dot, undefined = neutral (no badge). */
+  complete?: boolean;
+  open: boolean;
+  onToggle: () => void;
   children: ReactNode;
-  defaultOpen?: boolean;
 }) {
-  const [open, setOpen] = useState(defaultOpen);
   return (
-    <CollapsibleCtx.Provider value={{ open, toggle: () => setOpen(!open) }}>
-      <div className="overflow-hidden rounded-xl border border-border bg-surface">
-        <button
-          onClick={() => setOpen(!open)}
-          className="flex w-full items-center justify-between px-4 py-3 text-left transition-colors hover:bg-surface2"
-        >
+    <div className="overflow-hidden rounded-xl border border-border bg-surface" data-step={step}>
+      <button
+        onClick={onToggle}
+        aria-expanded={open}
+        className="flex w-full items-center justify-between gap-2 px-4 py-3 text-left transition-colors hover:bg-surface2"
+      >
+        <span className="flex items-center gap-2">
           <span className="text-[13px] font-medium">{title}</span>
-          <span
-            className={`text-muted transition-transform duration-200 ${open ? "rotate-90" : ""}`}
-          >
-            ›
-          </span>
-        </button>
-        {open && (
-          <div className="space-y-4 border-t border-border px-4 py-4">{children}</div>
-        )}
-      </div>
-    </CollapsibleCtx.Provider>
+          {complete === true && (
+            <span className="text-[12px] text-ok" aria-label="step complete">✓</span>
+          )}
+          {complete === false && (
+            <span className="text-[12px] text-faint" aria-label="step incomplete">○</span>
+          )}
+        </span>
+        <span
+          className={`text-muted transition-transform duration-200 ${open ? "rotate-90" : ""}`}
+        >
+          ›
+        </span>
+      </button>
+      {open && (
+        <div className="space-y-4 border-t border-border px-4 py-4">{children}</div>
+      )}
+    </div>
   );
 }
 

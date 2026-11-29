@@ -67,6 +67,24 @@ describe("DiscoverPanel", () => {
     expect(screen.getByText(/search signals as of/)).toBeInTheDocument();
   });
 
+  it("renders the ranked list inside a scrollable container", () => {
+    localStorage.setItem(
+      "discover:last-v1",
+      JSON.stringify({
+        ideas: [idea(), idea({ rank: 2, score: 30 }), idea({ rank: 3, score: 20 })],
+        degraded: [],
+        asOf: "2026-11-28T12:00:00Z",
+      }),
+    );
+    render(<DiscoverPanel serperOk={true} appliedKeyword={null}
+        source="pexels"
+        aspect="9:16"
+        onApply={() => {}} />);
+    const list = screen.getByRole("list", { name: "Ranked topic ideas" });
+    expect(list).toHaveClass("overflow-y-auto");
+    expect(list.style.maxHeight).not.toBe("");
+  });
+
   it("expands full evidence (no clamped text) and shows score breakdown", () => {
     localStorage.setItem(
       "discover:last-v1",

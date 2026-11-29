@@ -103,6 +103,21 @@ export const VARIANT_HINT_MAX_CHARS = 400;
  *  (engine accepts the array unbounded; the route clamps amount to 50). */
 export const MAX_TERMS_UI = 50;
 
+// ── Script prompt budget (script route composition) ────────────────────────
+/** Engine silently truncates overlong prompts at ENGINE_MAX_SCRIPT_PROMPT_CHARS
+ *  (app/services/llm.py:860) — the route composes blocks itself and must keep
+ *  the joined total under the cap. Per-block caps below sum worst-case above
+ *  the cap, so the route drops lowest-priority blocks and logs the drop. */
+/** Per-block cap for the live-web grounding block (researchContext). */
+export const GROUNDING_BLOCK_MAX_CHARS = 700;
+/** Separator between composed prompt blocks ("\n\n" ×2 chars). */
+export const PROMPT_BLOCK_SEPARATOR = "\n\n";
+/** Topic-variant subjects the enhancer must return. */
+export const ENHANCE_SUBJECT_COUNT = 8;
+/** Token budget for the enhancer call: 8 subjects + terms + hook fits well
+ *  under this; the old inline 1000 was sized for 5 subjects. */
+export const ENHANCE_LLM_MAX_TOKENS = 1600;
+
 // ── Discovery (ranked bet cards) ────────────────────────────────────────────
 // Every knob here is a scoring/signal tunable: change it in one place and the
 // score breakdown the UI shows follows. No discovery numbers live in routes.
@@ -115,12 +130,12 @@ export const DISCOVERY_NEWS_WINDOW = "7d";
 /** People-also-ask questions pulled into the fact block. */
 export const DISCOVERY_PAA_RESULTS = 6;
 /** Ideas the discovery LLM must return. */
-export const DISCOVERY_MAX_IDEAS = 6;
-/** Token budget for the discovery LLM call. 6 ideas × (hook + keyword +
- *  angle + why-now + cited news titles) can exceed 1200 tokens for wordy
+export const DISCOVERY_MAX_IDEAS = 10;
+/** Token budget for the discovery LLM call. 10 ideas × (hook + keyword +
+ *  angle + why-now + cited news titles) exceed 2000 tokens for wordy
  *  niches — truncation severs the closing bracket and the parse fails with
  *  "no parseable ideas" (seen live on niche "learn ai cheap"). */
-export const DISCOVERY_LLM_MAX_TOKENS = 2000;
+export const DISCOVERY_LLM_MAX_TOKENS = 3000;
 /** Cap on the raw LLM-output excerpt logged when parsing fails — enough to
  *  diagnose (truncated? prose? object-wrapped?), never a context flood. */
 export const LLM_RAW_EXCERPT_CHARS = 300;
@@ -143,8 +158,25 @@ export const DISCOVERY_WEIGHTS = {
   freshness: 0.35,
   specificity: 0.25,
 } as const;
-/** UI cap on the why-now context hint appended to the script prompt. */
-export const CONTEXT_HINT_MAX_CHARS = 400;
+/** UI cap on the why-now context hint appended to the script prompt. Room for
+ *  the hook/angle/heat summary plus up to DISCOVERY_EVIDENCE_MAX_TITLES news
+ *  titles (the factual grounding the idea was ranked on). */
+export const CONTEXT_HINT_MAX_CHARS = 600;
+/** News titles carried from an applied discovery idea into the script's
+ *  why-now context — the evidence the script LLM never otherwise sees. */
+export const DISCOVERY_EVIDENCE_MAX_TITLES = 3;
+/** Char cap for the evidence portion of the context hint. */
+export const DISCOVERY_EVIDENCE_MAX_CHARS = 300;
+
+// ── Create-page layout ──────────────────────────────────────────────────────
+/** Left/right grid split. While a task renders, the form shrinks to a 420px
+ *  sidebar so the task canvas dominates; otherwise the form takes ~60% so the
+ *  co-pilot and discovery evidence have room to breathe. */
+export const CREATE_GRID_RENDERING = "lg:grid-cols-[420px_1fr]";
+export const CREATE_GRID_IDLE = "lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]";
+/** Scrollable discovery idea list height — ranked cards beyond ~5 stay
+ *  reachable without pushing the topic form below the fold. */
+export const DISCOVERY_LIST_MAX_HEIGHT = "28rem";
 
 /** Footage feasibility probe: keywords checked against Pexels per idea
  *  (free API, engine's own key). per_page keeps responses tiny — only the

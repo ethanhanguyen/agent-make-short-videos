@@ -12,12 +12,9 @@ import {
   checkNarrativeScript,
   insertParagraphPauses,
 } from "@/lib/scriptCheck";
-import { USER_PROMPT_BUDGET_CHARS, VARIANT_HINT_MAX_CHARS, CONTEXT_HINT_MAX_CHARS } from "@/lib/constants";
+import { USER_PROMPT_BUDGET_CHARS, VARIANT_HINT_MAX_CHARS, CONTEXT_HINT_MAX_CHARS, ENGINE_MAX_SCRIPT_PROMPT_CHARS, GROUNDING_BLOCK_MAX_CHARS, PROMPT_BLOCK_SEPARATOR } from "@/lib/constants";
 
 export const dynamic = "force-dynamic";
-/** Budget for user prompt + app-appended blocks so the engine's clamping
- *  (2000 chars) can never silently truncate user text. */
-const MAX_APPENDED_PROMPT_CHARS = USER_PROMPT_BUDGET_CHARS;
 
 export async function POST(req: NextRequest) {
   const started = Date.now();
@@ -38,32 +35,63 @@ export async function POST(req: NextRequest) {
     // Delivery rules are composed exactly once: inside the narrative system
     // prompt (rule 5) for narrative mode, appended at the user level for the
     // explainer path. Never both.
-    const blocks: string[] = [
-      userPrompt,
-      ...(mode === "explainer" ? [HUMAN_DELIVERY_RULES] : []),
-    ].filter(Boolean);
 
     // Optional live-web grounding (Serper). Graceful: no key / transient
     // failure → LLM-only script, logged but never fatal.
     const groundContext = body.ground_context === true;
     let grounded = false;
+    let groundingBlock = "";
     if (groundContext) {
       const ctx = await researchContext(subject);
       if (ctx) {
         grounded = true;
-        blocks.push(ctx.block.slice(0, MAX_APPENDED_PROMPT_CHARS));
+        groundingBlock = ctx.block.slice(0, GROUNDING_BLOCK_MAX_CHARS);
       }
     }
 
     // Discovery carry-through: the angle/heat that justified this topic should
     // inform the script, not be dropped when the idea was applied.
     const contextHint = String(body.context_hint ?? "").trim();
-    if (contextHint) blocks.push(`Why-now framing: ${contextHint.slice(0, CONTEXT_HINT_MAX_CHARS)}`);
-    // Variant angle last: it steers the opening strategy, never overrides the
-    // story contract or user prompt (VARIANT_HINT_MAX_CHARS is a static guard).
-    if (variant) blocks.push(variant.hint.slice(0, VARIANT_HINT_MAX_CHARS));
+    const whyNowBlock = contextHint
+      ? `Why-now framing: ${contextHint.slice(0, CONTEXT_HINT_MAX_CHARS)}`
+      : "";
 
-    const videoScriptPrompt = blocks.join("\n\n");
+    // Budget enforcement. The engine SILENTLY truncates overlong script
+    // prompts at MAX_SCRIPT_PROMPT_CHARS (app/services/llm.py:860) — only a
+    // server-side warning. We compose the blocks ourselves, so we decide what
+    // gets cut: drop from the lowest priority (variant → why-now → grounding)
+    // until the joined prompt fits, hard-clamp as a last resort, and log the
+    // drop. Display order is fixed: user → delivery (explainer) → grounding →
+    // why-now → variant.
+    const orderedBlocks: { id: string; text: string }[] = [
+      { id: "user", text: userPrompt.slice(0, USER_PROMPT_BUDGET_CHARS) },
+      ...(mode === "explainer" ? [{ id: "delivery", text: HUMAN_DELIVERY_RULES }] : []),
+      { id: "grounding", text: groundingBlock },
+      { id: "context", text: whyNowBlock },
+      { id: "variant", text: variant?.hint.slice(0, VARIANT_HINT_MAX_CHARS) ?? "" },
+    ];
+    // Drop order = lowest priority first. "delivery" is never dropped: it is
+    // a mode contract, not an optional enrichment.
+    const dropOrder = ["variant", "context", "grounding"];
+    const active = new Set(orderedBlocks.filter((b) => b.text).map((b) => b.id));
+    const joined = () =>
+      orderedBlocks
+        .filter((b) => active.has(b.id))
+        .map((b) => b.text)
+        .join(PROMPT_BLOCK_SEPARATOR);
+    let videoScriptPrompt = joined();
+    for (const id of dropOrder) {
+      if (videoScriptPrompt.length <= ENGINE_MAX_SCRIPT_PROMPT_CHARS) break;
+      active.delete(id);
+      videoScriptPrompt = joined();
+    }
+    const hardClamped = videoScriptPrompt.length > ENGINE_MAX_SCRIPT_PROMPT_CHARS;
+    if (hardClamped) {
+      videoScriptPrompt = videoScriptPrompt.slice(0, ENGINE_MAX_SCRIPT_PROMPT_CHARS);
+    }
+    // Report drops in priority order (lowest first), not display order.
+    const hadText = new Set(orderedBlocks.filter((b) => b.text).map((b) => b.id));
+    const droppedBlocks = dropOrder.filter((id) => hadText.has(id) && !active.has(id));
     const r = await mpt.generateScript({
       video_subject: subject.slice(0, 500),
       video_language: body.video_language ?? "",
@@ -99,8 +127,14 @@ export async function POST(req: NextRequest) {
         chars: script.length,
         grounded,
         context_hint: Boolean(contextHint),
+        context_hint_chars: contextHint.length,
         mode,
         prompt_chars: videoScriptPrompt.length,
+        // Budget enforcement trail: which optional blocks were cut to fit the
+        // engine's 2000-char cap (empty = nothing dropped).
+        ...(droppedBlocks.length > 0 || hardClamped
+          ? { prompt_dropped: [...droppedBlocks, ...(hardClamped ? ["hard_clamped"] : [])].join(",") }
+          : {}),
         issues: issues.length,
         ...(variant ? { variant: variant.id } : {}),
       },

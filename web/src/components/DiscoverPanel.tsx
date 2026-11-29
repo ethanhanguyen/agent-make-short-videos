@@ -16,7 +16,7 @@ import {
   describeHelperError,
 } from "@/components/ui";
 import type { ScoredIdea } from "@/lib/discovery";
-import { SOURCE_LABELS } from "@/lib/constants";
+import { DISCOVERY_LIST_MAX_HEIGHT, SOURCE_LABELS } from "@/lib/constants";
 
 /** Local persistence of the last discovery session: a reload must not throw
  *  away a ranked list the user paid Serper queries for. */
@@ -80,6 +80,7 @@ export function DiscoverPanel({
   source,
   aspect,
   onApply,
+  embedded = false,
 }: {
   /** null = health check still loading; false = key missing (alert + fix). */
   serperOk: boolean | null;
@@ -89,6 +90,9 @@ export function DiscoverPanel({
   source: string;
   aspect: string;
   onApply: (idea: ScoredIdea) => void;
+  /** true = render without the outer card chrome (lives inside a
+   *  StepAccordion step); false = standalone card (default). */
+  embedded?: boolean;
 }) {
   const [niche, setNiche] = useState("");
   const [results, setResults] = useState<StoredResults | null>(null);
@@ -143,9 +147,11 @@ export function DiscoverPanel({
   const ideas = results?.ideas ?? [];
 
   return (
-    <div className="rounded-xl border border-border bg-surface p-4">
+    <div className={embedded ? "" : "rounded-xl border border-border bg-surface p-4"}>
       <div className="mb-2 flex items-center justify-between">
-        <span className="text-[13px] font-medium">Discover trending topics</span>
+        {/* Standalone mode shows the card title; embedded (inside a
+            StepAccordion) the accordion header already names the step. */}
+        {!embedded && <span className="text-[13px] font-medium">Discover trending topics</span>}
         <Badge tone={serperOk === false ? "warn" : "neutral"}>
           {serperOk === false ? "Serper key missing" : "Serper"}
         </Badge>
@@ -183,7 +189,12 @@ export function DiscoverPanel({
         </Alert>
       )}
       {ideas.length > 0 && (
-        <div className="mt-3 space-y-1.5">
+        <div
+          className="mt-3 space-y-1.5 overflow-y-auto pr-1"
+          style={{ maxHeight: DISCOVERY_LIST_MAX_HEIGHT }}
+          role="list"
+          aria-label="Ranked topic ideas"
+        >
           {ideas.map((scored) => {
             const applied = appliedKeyword === scored.idea.keyword;
             const open = expanded === scored.rank;
