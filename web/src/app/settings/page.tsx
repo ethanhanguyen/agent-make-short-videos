@@ -1,9 +1,20 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Badge, Button, Label, Select, Spinner, TextArea, TextInput } from "@/components/ui";
+import { Badge, Button, Label, Select, Spinner, TextArea, TextInput, Toggle } from "@/components/ui";
 import type { EngineConfigView } from "@/lib/config";
-import { PERSONA_MAX_CHARS } from "@/lib/persona";
+import {
+  parsePersona,
+  personaValidationError,
+  PERSONA_SIGNATURE_MAX_CHARS,
+  PERSONA_TAKE_MAX_CHARS,
+  PERSONA_VOICE_MAX_CHARS,
+  type PersonaProfile,
+} from "@/lib/persona";
+import {
+  DEFAULT_MAX_OVERLAP_PCT,
+  DEFAULT_WINDOW_SIZE,
+} from "@/lib/constants";
 import {
   findOfoxPreset,
   ofoxPresetIdFromConfig,
@@ -13,7 +24,7 @@ import {
 
 interface ConfigResponse {
   config: EngineConfigView;
-  webui: { serper_api_key: string; persona?: string };
+  webui: { serper_api_key: string; persona?: unknown; safety?: unknown };
 }
 
 interface Health {
@@ -97,9 +108,18 @@ export default function SettingsPage() {
   // OFox model preset (client-side state): hydrated from the live config,
   // saved as one atomic {model, bounds, resolution} patch.
   const [ofoxPreset, setOfoxPreset] = useState<string>(OFOX_MODEL_PRESETS[0].id);
-  // Channel persona (script-safety W1): user-authored voice + standing takes,
-  // injected into every script generation. Local draft until Save.
-  const [persona, setPersona] = useState("");
+  // Channel persona (monetization safety): structured {voice, takes,
+  // signature} draft — hydrated from the live config, saved as one object.
+  const [persona, setPersona] = useState<PersonaProfile>({ voice: "", takes: [], signature: "" });
+  const [personaError, setPersonaError] = useState<string | null>(null);
+  // Safety knobs (similarity preflight + auto-grounding), local draft until Save.
+  const [similarity, setSimilarity] = useState({
+    enabled: true,
+    mode: "warn" as "warn" | "block",
+    maxOverlapPct: DEFAULT_MAX_OVERLAP_PCT,
+    windowSize: DEFAULT_WINDOW_SIZE,
+  });
+  const [groundingAutoRisky, setGroundingAutoRisky] = useState(true);
 
   useEffect(() => {
     Promise.all([
@@ -110,7 +130,18 @@ export default function SettingsPage() {
           else {
             setData(cfg);
             setOfoxPreset(ofoxPresetIdFromConfig(cfg.config?.ofox_text_to_video_model));
-            setPersona(cfg.webui?.persona ?? "");
+            const p = parsePersona(cfg.webui?.persona);
+            setPersona(p);
+            const sim = (cfg.webui?.safety as { similarity?: Record<string, unknown> } | undefined)?.similarity ?? {};
+            setSimilarity({
+              enabled: sim.enabled !== false,
+              mode: sim.mode === "block" ? "block" : "warn",
+              maxOverlapPct: Number(sim.maxOverlapPct) || DEFAULT_MAX_OVERLAP_PCT,
+              windowSize: Number(sim.windowSize) || DEFAULT_WINDOW_SIZE,
+            });
+            setGroundingAutoRisky(
+              (cfg.webui?.safety as { grounding_auto_risky?: boolean } | undefined)?.grounding_auto_risky !== false,
+            );
           }
         }),
       fetch("/api/mpt/health")
@@ -148,6 +179,11 @@ export default function SettingsPage() {
   const save = async () => {
     setSaving(true);
     setError(null);
+    setPersonaError(personaValidationError(persona));
+    if (personaValidationError(persona)) {
+      setSaving(false);
+      return;
+    }
     try {
       const r = await fetch("/api/mpt/config", {
         method: "PUT",
@@ -165,6 +201,10 @@ export default function SettingsPage() {
           ...ofoxPresetPatch(findOfoxPreset(ofoxPreset)),
           serper_api_key: data.webui.serper_api_key,
           persona,
+          safety: {
+            similarity,
+            grounding_auto_risky: groundingAutoRisky,
+          },
         }),
       });
       const json = await r.json();
@@ -494,21 +534,116 @@ export default function SettingsPage() {
           <h2 className="text-[14px] font-semibold">Channel persona</h2>
           <p className="mt-0.5 text-[12px] text-muted">
             How you talk and what you believe — every script is written in this
-            voice, with at least one of your opinions stated. This is what makes
-            a channel read as human rather than mass-produced, which is exactly
-            what YouTube's "inauthentic content" review looks for.
+            voice, with at least one of your takes stated. This is what makes a
+            channel read as human rather than mass-produced, which is exactly
+            what YouTube&apos;s &ldquo;inauthentic content&rdquo; review looks for.
           </p>
         </div>
-        <TextArea
-          rows={4}
-          maxLength={PERSONA_MAX_CHARS}
-          placeholder={`e.g. Deadpan, dry humor, short sentences. Standing takes: hype culture is a scam; cheap tools beat expensive ones. Signature: I always end on an uncomfortable question.`}
-          value={persona}
-          onChange={(e) => setPersona(e.target.value)}
-        />
-        <div className="text-[11px] text-muted">
-          {persona.length}/{PERSONA_MAX_CHARS} characters · empty = feature off
+        <div>
+          <Label>Voice — mechanical style rules, not adjectives</Label>
+          <TextArea
+            rows={3}
+            maxLength={PERSONA_VOICE_MAX_CHARS}
+            placeholder="e.g. Present tense, second person, sentences under 12 words, one rhetorical question per beat."
+            value={persona.voice}
+            onChange={(e) => setPersona((p) => ({ ...p, voice: e.target.value }))}
+          />
+          <div className="mt-1 text-[11px] text-muted">
+            {persona.voice.length}/{PERSONA_VOICE_MAX_CHARS} characters
+          </div>
         </div>
+        <div>
+          <Label>Standing takes — one per line (minimum 3)</Label>
+          <TextArea
+            rows={4}
+            placeholder={"Hype culture is a scam sold to desperate beginners\nCheap tools beat expensive gear every single time\nNobody reads manuals and everybody should"}
+            value={persona.takes.join("\n")}
+            onChange={(e) =>
+              setPersona((p) => ({ ...p, takes: e.target.value.split("\n") }))
+            }
+          />
+          <div className="mt-1 flex items-center justify-between text-[11px] text-muted">
+            <span>{persona.takes.filter((t) => t.trim()).length} takes · each ≤{PERSONA_TAKE_MAX_CHARS} chars</span>
+            <span>every script must surface at least one — the scanner checks</span>
+          </div>
+        </div>
+        <div>
+          <Label>Signature sign-off (optional but recommended)</Label>
+          <TextInput
+            maxLength={PERSONA_SIGNATURE_MAX_CHARS}
+            placeholder="e.g. Anyway — that's the uncomfortable question."
+            value={persona.signature}
+            onChange={(e) => setPersona((p) => ({ ...p, signature: e.target.value }))}
+          />
+          <div className="mt-1 text-[11px] text-muted">
+            The ritual line that closes every script — brand memory + comment trigger. The scanner checks it landed.
+          </div>
+        </div>
+        {personaError && <div className="text-[12px] text-err">{personaError}</div>}
+        <div className="text-[11px] text-muted">
+          Empty everything = persona off. Takes are paraphrase-matched, not verbatim — the model weaves them in naturally.
+        </div>
+      </section>
+
+      {/* Monetization-safety knobs */}
+      <section className="space-y-4 rounded-xl border border-border bg-surface p-4">
+        <div>
+          <h2 className="text-[14px] font-semibold">Monetization safety</h2>
+          <p className="mt-0.5 text-[12px] text-muted">
+            Pre-run gates against YouTube demonetization. Policy hits (medical
+            cures, dangerous how-tos) always block the render; everything here
+            is the adjustable layer on top.
+          </p>
+        </div>
+        <Toggle
+          checked={similarity.enabled}
+          onChange={(v) => setSimilarity((s) => ({ ...s, enabled: v }))}
+          label="Channel-similarity preflight — warn/block when a script recycles recent phrasing or reuses a hook opening"
+        />
+        {similarity.enabled && (
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div>
+              <Label>On overlap</Label>
+              <Select
+                value={similarity.mode}
+                onChange={(v) => setSimilarity((s) => ({ ...s, mode: v as "warn" | "block" }))}
+                options={[
+                  { value: "warn", label: "Warn only (submit allowed)" },
+                  { value: "block", label: "Block the render" },
+                ]}
+              />
+            </div>
+            <div>
+              <Label>Max overlap %</Label>
+              <TextInput
+                type="number"
+                min={5}
+                max={100}
+                value={similarity.maxOverlapPct}
+                onChange={(e) =>
+                  setSimilarity((s) => ({ ...s, maxOverlapPct: Number(e.target.value) }))
+                }
+              />
+            </div>
+            <div>
+              <Label>Recent scripts compared</Label>
+              <TextInput
+                type="number"
+                min={3}
+                max={100}
+                value={similarity.windowSize}
+                onChange={(e) =>
+                  setSimilarity((s) => ({ ...s, windowSize: Number(e.target.value) }))
+                }
+              />
+            </div>
+          </div>
+        )}
+        <Toggle
+          checked={groundingAutoRisky}
+          onChange={setGroundingAutoRisky}
+          label="Auto-enable research grounding on risky topics (health, crime, money, danger, conflict)"
+        />
       </section>
 
       <div className="flex items-center gap-3">

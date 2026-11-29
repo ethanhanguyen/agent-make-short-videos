@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   effectiveVideoSource,
   resolveDefaultSource,
+  safetySettingsFrom,
   sourceKeyStatusFrom,
   videoSourceBadgeFrom,
   type EngineConfigView,
@@ -149,5 +150,37 @@ describe("videoSourceBadgeFrom", () => {
   it("passes ungated sources (AI generation, local)", () => {
     const b = videoSourceBadgeFrom(badgeCfg({ video_source: "wavespeed" }));
     expect(b.ok).toBe(true);
+  });
+});
+
+describe("safetySettingsFrom", () => {
+  it("defaults to on + warn with sane thresholds", () => {
+    const s = safetySettingsFrom(undefined);
+    expect(s.similarity).toEqual({
+      enabled: true,
+      mode: "warn",
+      maxOverlapPct: 35,
+      windowSize: 20,
+    });
+    expect(s.grounding_auto_risky).toBe(true);
+  });
+
+  it("applies user overrides and clamps numbers to sane ranges", () => {
+    const s = safetySettingsFrom({
+      similarity: { enabled: false, mode: "block", maxOverlapPct: 999, windowSize: 1 },
+      grounding_auto_risky: false,
+    });
+    expect(s.similarity.enabled).toBe(false);
+    expect(s.similarity.mode).toBe("block");
+    expect(s.similarity.maxOverlapPct).toBe(100);
+    expect(s.similarity.windowSize).toBe(3);
+    expect(s.grounding_auto_risky).toBe(false);
+  });
+
+  it("is tolerant of garbage blobs (never throws, never disables by accident)", () => {
+    const s = safetySettingsFrom({ similarity: "oops", grounding_auto_risky: "yes" });
+    expect(s.similarity.enabled).toBe(true);
+    expect(s.similarity.mode).toBe("warn");
+    expect(s.grounding_auto_risky).toBe(true);
   });
 });

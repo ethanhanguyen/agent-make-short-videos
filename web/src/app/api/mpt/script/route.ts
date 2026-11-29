@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { mpt } from "@/lib/mpt";
 import { researchContext } from "@/lib/serper";
 import { logActivity } from "@/lib/activity";
-import { readWebUiSettings } from "@/lib/config";
+import { readWebUiSettings, safetySettingsFrom } from "@/lib/config";
 import {
   BANNED_STYLE_RULE,
   HUMAN_DELIVERY_RULES,
@@ -12,7 +12,8 @@ import {
   composePromptBlocks,
   type ScriptMode,
 } from "@/lib/scriptPrompts";
-import { composePersonaBlock } from "@/lib/persona";
+import { checkPersonaAdherence, composePersonaBlock, parsePersona } from "@/lib/persona";
+import { classifyTopicRisk } from "@/lib/topicRisk";
 import {
   checkNarrativeScript,
   insertParagraphPauses,
@@ -46,7 +47,19 @@ export async function POST(req: NextRequest) {
     // Optional live-web grounding (Serper). Graceful: no key / transient
     // failure → LLM-only script, logged but never fatal. Sources are kept
     // for the provenance trail (returned to the client and logged).
-    const groundContext = body.ground_context === true;
+    // AUTO-GROUNDING: when the client leaves ground_context unset (auto) and
+    // the safety settings allow it, risky topics (health/crime/money/danger/
+    // conflict — classifyTopicRisk) get grounding forced on: unverifiable
+    // claims on a risky topic is the worst combination the pre-run gate can
+    // see. Explicit true/false from the client always wins.
+    const settings = await readWebUiSettings();
+    const safetyCfg = safetySettingsFrom(settings.safety);
+    const risk = classifyTopicRisk(subject);
+    const groundAuto =
+      body.ground_context === undefined &&
+      safetyCfg.grounding_auto_risky &&
+      risk.risky;
+    const groundContext = body.ground_context === true || groundAuto;
     let grounded = false;
     let groundingBlock = "";
     let groundingSources: { title: string; link: string }[] = [];
@@ -62,7 +75,7 @@ export async function POST(req: NextRequest) {
     // Channel persona (Settings): user-authored voice + standing takes,
     // injected system-side for narrative mode. Never dropped, never clamped
     // away silently — composeSystemPrompt hard-guards the engine cap.
-    const persona = String(body.persona ?? (await readWebUiSettings()).persona ?? "");
+    const persona = parsePersona(settings.persona);
     const personaBlock = composePersonaBlock(persona);
     const systemPrompt =
       mode === "narrative"
@@ -132,6 +145,13 @@ export async function POST(req: NextRequest) {
     // the tell-lexicon and density rules only fire on Latin-script text, so
     // non-English scripts are scanned by the policy patterns alone.
     const safety = scanScriptSafety(script);
+    // Persona adherence (W2 enforcement): injection alone isn't enforcement —
+    // verify the output. ≥1 standing take must surface (paraphrase-tolerant)
+    // and the signature line must close the script. Style-level: a missed
+    // take is a quality problem, not a removal risk. Merged into safety.style
+    // so the UI panel shows one combined list.
+    const personaFindings = checkPersonaAdherence(script, persona);
+    safety.style.push(...personaFindings);
     // Fact lint (grounding consistency): when the script was grounded, every
     // number/year/proper-noun must trace back to the research pack — an
     // unmatched claim is the exact spot the LLM invented a specific.
@@ -168,8 +188,10 @@ export async function POST(req: NextRequest) {
         // log and (via the client) the pre-render panel.
         style_hits: safety.style.map((f) => f.rule).join(","),
         policy_hits: safety.policy.map((f) => f.rule).join(","),
+        persona_hits: personaFindings.map((f) => f.rule).join(","),
         fact_warnings: factWarnings.length,
         audit_verdict: audit?.verdict ?? "skipped",
+        ...(groundAuto ? { ground_auto: true, risk_domains: risk.domains.join(",") } : {}),
       },
     });
     return NextResponse.json({
@@ -181,6 +203,10 @@ export async function POST(req: NextRequest) {
       factWarnings,
       audit,
       grounded,
+      // Auto-grounding provenance: the UI labels it so the user knows why a
+      // grounded script appeared with the toggle off.
+      ground_auto: groundAuto,
+      risk_domains: risk.domains,
       sources: groundingSources,
       // Prompt audit: what actually rode along to the engine and what the
       // budget dropped — the UI renders this so drops are never silent.

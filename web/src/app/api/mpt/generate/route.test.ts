@@ -20,12 +20,20 @@ vi.mock("@/lib/narration", () => ({
   estimateNarrationSeconds: vi.fn().mockReturnValue(0),
   resolveVoiceProvider: vi.fn().mockReturnValue("edge"),
 }));
-vi.mock("@/lib/tasksIndex", () => ({ recordTask: vi.fn() }));
+vi.mock("@/lib/tasksIndex", () => ({
+  recordTask: vi.fn(),
+  readTaskIndex: vi.fn().mockResolvedValue({}),
+}));
 vi.mock("@/lib/activity", () => ({ logActivity: vi.fn() }));
 vi.mock("@/lib/config", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/config")>()),
   resolveLlmEndpoint: vi.fn().mockResolvedValue(null),
   sourceKeyStatusFrom: vi.fn(),
+  readWebUiSettings: vi.fn().mockResolvedValue({
+    serper_api_key: "",
+    persona: "",
+    safety: {},
+  }),
   readEngineConfig: vi.fn().mockResolvedValue({
     video_source: "pexels",
     pexels_api_keys: "px-key",
@@ -38,13 +46,16 @@ vi.mock("@/lib/footage", () => ({ probeIdeas: vi.fn() }));
 
 import { POST } from "./route";
 import { mpt } from "@/lib/mpt";
-import { readEngineConfig, sourceKeyStatusFrom } from "@/lib/config";
+import { readEngineConfig, readWebUiSettings, sourceKeyStatusFrom } from "@/lib/config";
+import { readTaskIndex } from "@/lib/tasksIndex";
 import { probeIdeas } from "@/lib/footage";
 import { logActivity } from "@/lib/activity";
 
 const statusMock = vi.mocked(sourceKeyStatusFrom);
 const probeMock = vi.mocked(probeIdeas);
 const cfgMock = vi.mocked(readEngineConfig);
+const webuiMock = vi.mocked(readWebUiSettings);
+const indexMock = vi.mocked(readTaskIndex);
 
 function req(body: Record<string, unknown>) {
   return new Request("http://x/api/mpt/generate", {
@@ -65,6 +76,10 @@ beforeEach(() => {
   statusMock.mockReset();
   probeMock.mockReset();
   cfgMock.mockClear();
+  webuiMock.mockReset();
+  webuiMock.mockResolvedValue({ serper_api_key: "", persona: "", safety: {} });
+  indexMock.mockReset();
+  indexMock.mockResolvedValue({});
   vi.mocked(mpt.submitTask).mockClear();
   vi.mocked(logActivity).mockClear();
 });
@@ -385,5 +400,136 @@ describe("generate route safety hard gate", () => {
       (await import("@/lib/tasksIndex")).recordTask,
     ).mock.calls[0][0] as Record<string, unknown>;
     expect(entry.safety_style).toBe(1);
+  });
+});
+
+describe("generate route channel-corpus preflight", () => {
+  const okStatus = { ok: true, gated: true, keyPresent: true, alternative: null };
+  const SCRIPT_A =
+    "The old mill by the river had stood empty for thirty years. Then one morning the lights came back on and every window glowed.";
+  const SCRIPT_COPY =
+    "The old mill by the river had stood empty for thirty years. Then one morning the lights came back on and every window glowed. A new closing beat was bolted on.";
+
+  beforeEach(() => {
+    statusMock.mockReturnValue(okStatus as never);
+    probeMock.mockResolvedValue({
+      probes: new Map([
+        ["nail polish", { state: "ok", clips: 4, term: "nail polish" }],
+        ["manicure", { state: "ok", clips: 4, term: "manicure" }],
+      ]),
+      failures: [],
+    });
+  });
+
+  const submitWith = (script: string, extra: Record<string, unknown> = {}) =>
+    POST(req({
+      ...BASE_BODY,
+      video_script: script,
+      video_terms: undefined, // skip the terms probe; preflight is under test
+      ...extra,
+    }));
+
+  it("warms by default: near-duplicate vs a recent script lands in safety_preflight", async () => {
+    indexMock.mockResolvedValue({
+      t1: { task_id: "t1", subject: "The mill video", script: SCRIPT_A, ts: 2 },
+    });
+    const res = await submitWith(SCRIPT_COPY);
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.safety_preflight.similarity.findings).toHaveLength(1);
+    expect(json.safety_preflight.similarity.findings[0].task_id).toBe("t1");
+    expect(json.safety_preflight.similarity.mode).toBe("warn");
+    // provenance recorded on the task entry
+    const entry = vi.mocked((await import("@/lib/tasksIndex")).recordTask).mock.calls[0][0];
+    expect((entry as { similarity_max?: number }).similarity_max).toBeGreaterThan(35);
+  });
+
+  it("blocks when the mode setting is 'block' — engine never sees the task", async () => {
+    webuiMock.mockResolvedValue({
+      serper_api_key: "",
+      persona: "",
+      safety: { similarity: { enabled: true, mode: "block", maxOverlapPct: 35, windowSize: 20 } },
+    });
+    indexMock.mockResolvedValue({
+      t1: { task_id: "t1", subject: "The mill video", script: SCRIPT_A, ts: 2 },
+    });
+    const res = await submitWith(SCRIPT_COPY);
+    expect(res.status).toBe(400);
+    const json = await res.json();
+    expect(json.error).toContain("channel-similarity check");
+    expect(json.error).toContain("Settings");
+    expect(mpt.submitTask).not.toHaveBeenCalled();
+  });
+
+  it("passes the check when the script is genuinely new", async () => {
+    indexMock.mockResolvedValue({
+      t1: { task_id: "t1", subject: "The mill video", script: SCRIPT_A, ts: 2 },
+    });
+    const res = await submitWith(
+      "Deep under the desert, a drilling crew hit a pocket of air that should not exist. What they found changed the maps forever.",
+    );
+    const json = await res.json();
+    expect(json.safety_preflight.similarity.findings).toHaveLength(0);
+    expect(json.safety_preflight.similarity.hookRepeat).toBeNull();
+  });
+
+  it("is skippable via Settings (enabled: false) — disabled is reported, not hidden", async () => {
+    webuiMock.mockResolvedValue({
+      serper_api_key: "",
+      persona: "",
+      safety: { similarity: { enabled: false, mode: "warn", maxOverlapPct: 35, windowSize: 20 } },
+    });
+    indexMock.mockResolvedValue({
+      t1: { task_id: "t1", subject: "The mill video", script: SCRIPT_A, ts: 2 },
+    });
+    const res = await submitWith(SCRIPT_COPY);
+    const json = await res.json();
+    expect(json.safety_preflight.similarity.disabled).toBe(true);
+    expect(json.safety_preflight.similarity.findings).toHaveLength(0);
+  });
+
+  it("excludes the re-edited task from the window (source_task_id)", async () => {
+    indexMock.mockResolvedValue({
+      old: { task_id: "old", subject: "Same script", script: SCRIPT_A, ts: 3 },
+      other: { task_id: "other", subject: "Different", script: SCRIPT_A, ts: 2 },
+    });
+    const res = await submitWith(SCRIPT_COPY, { source_task_id: "old" });
+    const json = await res.json();
+    // only "other" remains in the window; the finding (if any) names it
+    for (const f of json.safety_preflight.similarity.findings) {
+      expect(f.task_id).toBe("other");
+    }
+  });
+
+  it("surfaces persona-adherence findings as warnings", async () => {
+    webuiMock.mockResolvedValue({
+      serper_api_key: "",
+      persona: {
+        voice: "Deadpan.",
+        takes: [
+          "Hype culture is a scam sold to desperate beginners",
+          "Cheap tools beat expensive gear every time",
+          "Nobody reads manuals and everybody should",
+        ],
+        signature: "Anyway, that's the uncomfortable question.",
+      },
+      safety: {},
+    });
+    const res = await submitWith(SCRIPT_A);
+    const json = await res.json();
+    expect(json.safety_preflight.persona.map((f: { rule: string }) => f.rule)).toEqual(
+      expect.arrayContaining(["persona-take-missing", "persona-signature-missing"]),
+    );
+  });
+
+  it("always returns the upload checklist with the resolved source", async () => {
+    const res = await submitWith(SCRIPT_A);
+    const json = await res.json();
+    expect(json.safety_preflight.checklist).toEqual(
+      expect.arrayContaining([expect.stringContaining("pexels")]),
+    );
+    expect(json.safety_preflight.checklist).toEqual(
+      expect.arrayContaining([expect.stringContaining("Altered or synthetic content")]),
+    );
   });
 });

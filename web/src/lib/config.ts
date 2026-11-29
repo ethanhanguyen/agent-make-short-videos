@@ -13,6 +13,8 @@ import { parse, stringify } from "smol-toml";
 import { ENGINE_DIR } from "./mpt";
 import { OFOX_MODEL_PRESETS } from "./ofox";
 import {
+  DEFAULT_MAX_OVERLAP_PCT,
+  DEFAULT_WINDOW_SIZE,
   DEFAULT_VIDEO_SOURCE,
   SOURCE_LABELS,
   STOCK_SOURCE_PREFERENCE,
@@ -210,20 +212,64 @@ export async function writeEngineConfig(patch: EngineConfigPatch): Promise<void>
   await writeFile(configTomlPath, stringify(cfg), "utf8");
 }
 
+// ── Monetization-safety settings (all user-adjustable, defaulted here) ──────
+
+/** Channel-similarity preflight knobs. Defaults are the product decision:
+ *  ON and warn-only — the check never surprises-blocks until the user opts
+ *  into blocking. */
+export interface SimilaritySettings {
+  enabled: boolean;
+  mode: "warn" | "block";
+  maxOverlapPct: number;
+  windowSize: number;
+}
+
+export interface SafetySettings {
+  similarity: SimilaritySettings;
+  /** Auto-enable research grounding when the topic classifier flags a risky
+   *  domain (health/crime/money/danger/conflict). */
+  grounding_auto_risky: boolean;
+}
+
+/** Merge user overrides over defaults — tolerant of partial/partially-old
+ *  webui.json blobs. Numbers are clamped to sane ranges. */
+export function safetySettingsFrom(raw: unknown): SafetySettings {
+  const o = (raw ?? {}) as Record<string, unknown>;
+  const sim = (o.similarity ?? {}) as Record<string, unknown>;
+  const mode = sim.mode === "block" ? "block" : "warn";
+  const maxOverlap = Number(sim.maxOverlapPct);
+  const windowSize = Number(sim.windowSize);
+  return {
+    similarity: {
+      enabled: sim.enabled !== false,
+      mode,
+      maxOverlapPct: Number.isFinite(maxOverlap)
+        ? Math.min(Math.max(Math.round(maxOverlap), 5), 100)
+        : DEFAULT_MAX_OVERLAP_PCT,
+      windowSize: Number.isFinite(windowSize)
+        ? Math.min(Math.max(Math.round(windowSize), 3), 100)
+        : DEFAULT_WINDOW_SIZE,
+    },
+    grounding_auto_risky: o.grounding_auto_risky !== false,
+  };
+}
+
 /** webui.json: settings only our routes consume (MPT ignores this file). */
 export interface WebUiSettings {
   serper_api_key: string;
-  /** Channel persona (scriptSafety W1) — user-authored voice + standing
-   * takes injected into every script generation. Empty = feature off. */
-  persona?: string;
+  /** Channel persona (scriptSafety W1) — structured profile or the legacy
+   *  v1 freeform string. Empty = feature off. */
+  persona?: unknown;
+  /** Monetization-safety knobs (similarity preflight, auto-grounding). */
+  safety?: unknown;
 }
 
 export async function readWebUiSettings(): Promise<WebUiSettings> {
   try {
     const raw = await readFile(webuiJsonPath, "utf8");
-    return { persona: "", ...((JSON.parse(raw) as WebUiSettings) ?? {}) };
+    return { persona: "", safety: {}, ...((JSON.parse(raw) as WebUiSettings) ?? {}) };
   } catch {
-    return { serper_api_key: "", persona: "" };
+    return { serper_api_key: "", persona: "", safety: {} };
   }
 }
 

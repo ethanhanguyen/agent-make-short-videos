@@ -84,6 +84,10 @@ export interface GenerateTaskRequest {
    *  route, never forwarded as its own field): the applied discovery idea's
    *  why-now framing, so the engine-written-script path keeps the context. */
   context_hint?: string;
+  /** App-only marker (never forwarded): the task being re-rendered — the
+   *  similarity preflight excludes its own snapshot, else an edited
+   *  re-render would always self-match at 100%. */
+  source_task_id?: string;
 }
 
 /** Non-fatal engine warning (app/services/task.py — e.g. BGM fallback). */

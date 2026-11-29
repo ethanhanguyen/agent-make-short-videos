@@ -18,8 +18,11 @@ import {
   STOCK_SOURCES,
   DEFAULT_VIDEO_SOURCE,
 } from "@/lib/constants";
-import { recordTask } from "@/lib/tasksIndex";
+import { recordTask, readTaskIndex } from "@/lib/tasksIndex";
 import { scanScriptSafety } from "@/lib/scriptSafety";
+import { checkPersonaAdherence, parsePersona } from "@/lib/persona";
+import { checkChannelSimilarity } from "@/lib/channelSimilarity";
+import { readWebUiSettings, safetySettingsFrom } from "@/lib/config";
 import { composePromptBlocks } from "@/lib/scriptPrompts";
 import { logActivity } from "@/lib/activity";
 
@@ -68,6 +71,10 @@ const ALLOWED_KEYS = new Set([
   // App-only marker (never forwarded to the engine): the submit came from the
   // "Edit & re-render" loop, so the cost ledger and activity log can attribute it.
   "reedit",
+  // App-only marker (never forwarded): the task whose script is being
+  // re-rendered — the similarity preflight must exclude it, or an edited
+  // re-render would always self-match at 100%.
+  "source_task_id",
 ]);
 
 function toBool(v: unknown): boolean {
@@ -290,6 +297,102 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    // Channel-corpus preflight (inauthentic-content guard): YouTube judges
+    // the CHANNEL, not one video — so before any engine work we compare the
+    // submitted script against the channel's recent scripts (task index) for
+    // recycled phrasing and repeated hook openings, and verify the persona
+    // actually surfaced. Severity is a Settings knob (warn default, block
+    // opt-in). Every result is returned to the client — visible, never
+    // silent — and logged.
+    const sourceTaskId = String(body.source_task_id ?? "");
+    let preflight: {
+      similarity: {
+        mode: "warn" | "block";
+        findings: { task_id: string; subject: string; overlapPct: number }[];
+        hookRepeat: { task_id: string; subject: string } | null;
+        maxOverlap: number;
+        disabled?: boolean;
+      };
+      persona: { rule: string; message: string }[];
+      checklist: string[];
+    } | null = null;
+    if (typeof params.video_script === "string" && params.video_script.trim()) {
+      const settings = await readWebUiSettings();
+      const safetyCfg = safetySettingsFrom(settings.safety);
+      const personaFindings = checkPersonaAdherence(params.video_script, parsePersona(settings.persona));
+      const simCfg = safetyCfg.similarity;
+      let sim: {
+        mode: "warn" | "block";
+        findings: { task_id: string; subject: string; overlapPct: number }[];
+        hookRepeat: { task_id: string; subject: string } | null;
+        maxOverlap: number;
+        disabled?: boolean;
+      } = {
+        mode: simCfg.mode,
+        findings: [],
+        hookRepeat: null,
+        maxOverlap: 0,
+      };
+      if (!simCfg.enabled) sim.disabled = true;
+      if (simCfg.enabled) {
+        const window = Object.values(await readTaskIndex())
+          .filter((e) => e.script?.trim() && e.task_id !== sourceTaskId)
+          .sort((a, b) => b.ts - a.ts)
+          .slice(0, simCfg.windowSize)
+          .map((e) => ({ task_id: e.task_id, subject: e.subject, script: e.script ?? "" }));
+        const r = checkChannelSimilarity(params.video_script, window, {
+          maxOverlapPct: simCfg.maxOverlapPct,
+        });
+        sim = {
+          mode: simCfg.mode,
+          findings: r.findings,
+          hookRepeat: r.hookRepeat
+            ? { task_id: r.hookRepeat.task_id, subject: r.hookRepeat.subject }
+            : null,
+          maxOverlap: r.maxOverlap,
+        };
+        if (simCfg.mode === "block" && (r.findings.length > 0 || r.hookRepeat)) {
+          const target = r.findings[0];
+          const message = target
+            ? `Render blocked by the channel-similarity check: ${target.overlapPct}% of this script's phrasing repeats task ${target.task_id.slice(0, 8)} (“${target.subject}”). Rewrite the angle, or raise the threshold / switch to warn-only in Settings.`
+            : `Render blocked by the channel-similarity check: this hook opens the same way as task ${r.hookRepeat!.task_id.slice(0, 8)} (“${r.hookRepeat!.subject}”). Change the opening, or adjust the check in Settings.`;
+          await logActivity({
+            kind: "generate",
+            input: subject.slice(0, 120),
+            ok: false,
+            ms: Date.now() - started,
+            error: `similarity gate: max ${r.maxOverlap}%${r.hookRepeat ? " + hook repeat" : ""}`,
+            meta: { preflight: "similarity", max_overlap: r.maxOverlap },
+          });
+          return NextResponse.json({ error: message, preflight: { similarity: sim } }, { status: 400 });
+        }
+      }
+      preflight = {
+        similarity: sim,
+        persona: personaFindings,
+        checklist: [
+          "Voice is AI narration — tick “Altered or synthetic content” when uploading.",
+          `Footage source: ${effectiveSource} (licensed stock).`,
+          "Music: AI-generated BGM is safe to monetize; a local track needs its license verified.",
+          "Title and thumbnail must match what the video delivers.",
+        ],
+      };
+      await logActivity({
+        kind: "generate",
+        input: subject.slice(0, 120),
+        ok: true,
+        ms: Date.now() - started,
+        meta: {
+          preflight: "safety",
+          max_overlap: sim.maxOverlap,
+          similarity_findings: sim.findings.length,
+          hook_repeat: Boolean(sim.hookRepeat),
+          persona_findings: personaFindings.length,
+          similarity_mode: simCfg.enabled ? simCfg.mode : "off",
+        },
+      });
+    }
+
     // Pre-flight cost estimate + accrual record
     const pricing = await readPricing();
     const llm = await resolveLlmEndpoint();
@@ -347,6 +450,9 @@ export async function POST(req: NextRequest) {
         ...(params.video_language ? { language: params.video_language } : {}),
         ...(params.bgm_type ? { bgm: params.bgm_type } : {}),
         ...(safetyStyle > 0 ? { safety_style: safetyStyle } : {}),
+        ...(preflight && preflight.similarity.maxOverlap > 0
+          ? { similarity_max: preflight.similarity.maxOverlap }
+          : {}),
       });
     } else {
       console.error("[tasks-index] engine returned no task_id for subject:", subject.slice(0, 120));
@@ -374,6 +480,10 @@ export async function POST(req: NextRequest) {
       est_cost: est.total,
       est_notes: est.notes,
       est_display: formatCost(est.total),
+      // Channel-corpus preflight results (similarity + persona adherence +
+      // upload checklist) — always present when a script was submitted, so
+      // the UI can surface every check the run passed or tripped.
+      safety_preflight: preflight,
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : "engine request failed";

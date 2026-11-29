@@ -96,8 +96,34 @@ type CreateStep = "discover" | "topic" | "basics" | "copilot" | "advanced";
  *  script path and the variants path (previously duplicated inline). Carries
  *  the applied idea's hook/angle/why-now PLUS the matched news titles (the
  *  factual evidence that ranked it), capped for the script route's hint clamp. */
-function buildContextHint(scored: ScoredIdea | null): string | undefined {
-  if (!scored) return undefined;
+/** Human-readable warnings from a submit-time safety preflight payload
+ *  (channel similarity + persona adherence). Empty-safe: a missing/null
+ *  payload means "nothing to warn about". */
+function preflightWarningsFrom(pf: unknown): string[] {
+  if (!pf || typeof pf !== "object") return [];
+  const o = pf as {
+    similarity?: {
+      findings?: { task_id: string; subject: string; overlapPct: number }[];
+      hookRepeat?: { task_id: string; subject: string } | null;
+    };
+    persona?: { message: string }[];
+  };
+  const out: string[] = [];
+  for (const f of o.similarity?.findings ?? []) {
+    out.push(
+      `${f.overlapPct}% of this script's phrasing repeats task ${f.task_id.slice(0, 8)} (“${f.subject}”) — change the angle or adjust the threshold in Settings.`,
+    );
+  }
+  if (o.similarity?.hookRepeat) {
+    out.push(
+      `The hook opens the same way as task ${o.similarity.hookRepeat.task_id.slice(0, 8)} (“${o.similarity.hookRepeat.subject}”) — vary the opening to avoid the template-farm pattern.`,
+    );
+  }
+  for (const f of o.persona ?? []) out.push(f.message);
+  return out;
+}
+
+function buildContextHint(scored: ScoredIdea | null): string | undefined {  if (!scored) return undefined;
   const { idea, evidence } = scored;
   const news = evidence.news
     .slice(0, DISCOVERY_EVIDENCE_MAX_TITLES)
@@ -224,7 +250,10 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
   // sequential concat in this mode). Default on — see docs/QUALITY.md.
   const [matchScript, setMatchScript] = useState(DEFAULT_MATCH_MATERIALS_TO_SCRIPT);
   // Optional live-web grounding for the script (one Serper query per run).
+  // Unchecked = "auto": the server force-enables grounding on risky topics
+  // (Settings → Monetization safety); checked/unchecked explicit states win.
   const [groundContext, setGroundContext] = useState(false);
+  const [groundAutoNote, setGroundAutoNote] = useState<string | null>(null);
   // Monetization-safety state from the last script generation: the tier-2
   // LLM audit verdict, fact-lint warnings (grounding consistency) and the
   // number of research sources behind the script. The deterministic scan
@@ -334,6 +363,12 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
   >([]);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  // Channel-corpus preflight warnings from the last submit (similarity +
+  // persona adherence) — visible next to the task list, never log-only.
+  const [preflightWarn, setPreflightWarn] = useState<string[]>([]);
+  // The task being re-rendered (from ?edit=) — sent as source_task_id so the
+  // similarity preflight excludes its own snapshot (no self-match at 100%).
+  const [editTaskId, setEditTaskId] = useState<string | null>(null);
 
   const loadHealth = useCallback(async () => {
     try {
@@ -472,6 +507,7 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
         }
         setEditNotice(`Editing the script and terms from task ${editId.slice(0, 8)} — tweak, then Generate video.`);
         setReediting(true);
+        setEditTaskId(editId);
       })
       .catch(() => setEditNotice(`Could not load task ${editId.slice(0, 8)} for editing.`));
   }, []);
@@ -541,7 +577,9 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
           video_language: language,
           paragraph_number: paragraphNumber,
           video_script_prompt: composedUserPrompt,
-          ground_context: groundContext,
+          // Unset (not false) = auto: the server force-enables grounding on
+          // risky topics per the safety settings.
+          ...(groundContext ? { ground_context: true } : {}),
           mode: scriptMode,
           voice_rate: voiceRate,
           ...(contextHint ? { context_hint: contextHint } : {}),
@@ -558,6 +596,11 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
         setAudit(json.audit ?? null);
         setFactWarnings(json.factWarnings ?? []);
         setGroundingSourceCount(json.sources?.length ?? 0);
+        setGroundAutoNote(
+          json.ground_auto
+            ? `Research grounding auto-enabled — risky topic detected (${(json.risk_domains ?? []).join(", ")}).`
+            : null,
+        );
         setCopilotProvenance(provenance);
         // Prompt audit from the server's own composition — the UI renders
         // it so budget drops are visible, not log-only.
@@ -707,7 +750,7 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
               video_language: language,
               paragraph_number: paragraphNumber,
               video_script_prompt: composedUserPrompt,
-              ground_context: groundContext,
+              ...(groundContext ? { ground_context: true } : {}),
               mode: scriptMode,
               voice_rate: voiceRate,
               variant_hint: v.id,
@@ -852,6 +895,7 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
     }
     setSubmitting(true);
     setSubmitError(null);
+    setPreflightWarn([]);
     const body: GenerateTaskRequest = {
       video_subject: topic.trim(),
       ...(script.trim() ? { video_script: script.trim() } : {}),
@@ -881,6 +925,7 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
       // why-now framing reaches the engine-written path. With a script
       // supplied the field is inert.
       ...(submitContextHint ? { context_hint: submitContextHint } : {}),
+      ...(reediting && editTaskId ? { source_task_id: editTaskId } : {}),
     };
     try {
       const r = await fetch("/api/mpt/generate", {
@@ -891,8 +936,12 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
       const json = await r.json();
       if (!r.ok) {
         setSubmitError(json?.error ?? "submit failed");
+        // A blocked preflight is not an error message — it's a named finding
+        // list; surface it in the warnings panel too.
+        if (json?.preflight) setPreflightWarn(preflightWarningsFrom(json.preflight));
         return;
       }
+      setPreflightWarn(preflightWarningsFrom(json.safety_preflight));
       setTasks((t) => [
         {
           id: json.data.task_id,
@@ -1835,6 +1884,9 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
               onChange={setGroundContext}
               label="Ground script in live web context (1 Serper query)"
             />
+            {groundAutoNote && (
+              <p className="mt-1 text-[11px] text-warn">{groundAutoNote}</p>
+            )}
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div>
@@ -1934,6 +1986,16 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
         {submitError && (
           <Alert tone="error" className="mt-2">
             {describeHelperError(submitError).message}
+          </Alert>
+        )}
+        {preflightWarn.length > 0 && (
+          <Alert tone="warn" className="mt-2">
+            <div className="mb-1 font-medium">Submitted with preflight warnings:</div>
+            <ul className="list-disc pl-4">
+              {preflightWarn.map((w, i) => (
+                <li key={i}>{w}</li>
+              ))}
+            </ul>
           </Alert>
         )}
       </div>

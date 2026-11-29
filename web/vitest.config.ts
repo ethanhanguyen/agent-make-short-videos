@@ -22,6 +22,8 @@ export default defineConfig({
         "src/lib/audit.ts",
         "src/lib/persona.ts",
         "src/lib/scriptPrompts.ts",
+        "src/lib/channelSimilarity.ts",
+        "src/lib/topicRisk.ts",
         "src/lib/provenance.ts",
         "src/components/DiscoverPanel.tsx",
         "src/app/api/mpt/research/route.ts",

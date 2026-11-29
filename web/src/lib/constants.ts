@@ -167,6 +167,18 @@ export const CONTEXT_HINT_MAX_CHARS = 600;
 export const DISCOVERY_EVIDENCE_MAX_TITLES = 3;
 /** Char cap for the evidence portion of the context hint. */
 export const DISCOVERY_EVIDENCE_MAX_CHARS = 300;
+
+// ── Monetization-safety preflight ───────────────────────────────────────────
+/** Word-shingle size for channel-similarity — 4-grams imply real reuse, not
+ *  common phrasing. */
+export const SHINGLE_N = 4;
+/** Channel-similarity cap: warn when more than this % of the new script's
+ *  shingles appear in one prior script (containment). */
+export const DEFAULT_MAX_OVERLAP_PCT = 35;
+/** Number of recent scripts the similarity window compares against. */
+export const DEFAULT_WINDOW_SIZE = 20;
+/** Hook-containment threshold: above this, two videos open the same way. */
+export const DEFAULT_HOOK_OVERLAP_PCT = 70;
 /** Applied-idea card: past this age (hours since the discovery run that
  *  produced it) the card suggests re-running Discover — a "2-day-old story"
  *  ages out of its own why-now framing. */

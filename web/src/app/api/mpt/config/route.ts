@@ -26,13 +26,15 @@ export async function PUT(req: NextRequest) {
   try {
     const patch = (await req.json()) as EngineConfigPatch & {
       serper_api_key?: string;
-      persona?: string;
+      persona?: unknown;
+      safety?: unknown;
     };
-    const { serper_api_key, persona, ...enginePatch } = patch;
+    const { serper_api_key, persona, safety, ...enginePatch } = patch;
     await writeEngineConfig(enginePatch);
-    const webuiPatch: Record<string, string> = {};
+    const webuiPatch: Record<string, unknown> = {};
     if (serper_api_key !== undefined) webuiPatch.serper_api_key = serper_api_key;
     if (persona !== undefined) webuiPatch.persona = persona;
+    if (safety !== undefined) webuiPatch.safety = safety;
     if (Object.keys(webuiPatch).length > 0) {
       await writeWebUiSettings(webuiPatch);
     }

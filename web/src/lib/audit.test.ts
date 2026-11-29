@@ -59,6 +59,13 @@ describe("parseAuditReply", () => {
     expect(a?.findings[0]?.category).toBe("inauthentic");
   });
 
+  it("accepts the voice (persona adherence) category", () => {
+    const a = parseAuditReply(
+      '{"verdict":"warn","findings":[{"category":"voice","note":"Beat 3 reads as a faceless template."}]}',
+    );
+    expect(a?.findings[0]?.category).toBe("voice");
+  });
+
   it("drops findings with empty notes and caps at 5", () => {
     const findings = Array.from({ length: 8 }, (_, i) => ({
       category: "ai-writing",

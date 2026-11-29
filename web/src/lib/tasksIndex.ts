@@ -35,6 +35,9 @@ export interface TaskIndexEntry {
    *  actionable text lives in the activity log. */
   safety_style?: number;
   safety_policy?: string[];
+  /** Highest shingle containment vs the channel's recent scripts at submit
+   *  time — the corpus-level sameness trend, visible in the task record. */
+  similarity_max?: number;
   ts: number;
 }
 

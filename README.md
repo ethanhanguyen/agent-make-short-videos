@@ -9,7 +9,7 @@ music, and a final MP4 in 9:16 / 16:9 / 1:1 — one click, fully automatic.
 | | |
 |---|---|
 | 🎬 **Create** | topic enhancer, script co-pilot with live duration estimate, editable footage terms, live task progress with per-stage labels, inline player + download |
-| 🛡️ **Monetization safety** | channel persona in Settings, banned AI-tell lexicon + policy framing rules in the system prompt, deterministic script scanner (AI-tells, medical-cure claims, dangerous how-tos), research fact-lint, LLM policy audit, title↔hook consistency check, upload declaration checklist |
+| 🛡️ **Monetization safety** | channel persona (voice + standing takes + signature, adherence-checked), banned AI-tell lexicon + policy framing rules in the system prompt, deterministic script scanner (AI-tells, medical-cure claims, dangerous how-tos), research fact-lint, LLM policy audit, **channel-similarity preflight** (warns/blocks recycled phrasing + repeated hooks), auto-grounding on risky topics, title↔hook consistency check, upload declaration checklist — every knob adjustable in Settings |
 | 🔍 **Discover** *(optional)* | trending topic ideas for your niche from live Google signals (Serper) distilled by the LLM |
 | ⚙️ **Settings** | LLM provider (Vercel AI Gateway preset), material API keys with rotation, subtitle & codec options, per-service validation badges |
 | 🌗 **Themes** | interchangeable light/dark UI, persisted, respects system preference |

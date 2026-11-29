@@ -4,7 +4,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 // prompts at 2000 chars (app/services/llm.py:860) — the route must compose
 // the blocks itself and drop lowest-priority blocks first, logging the drop.
 
-vi.mock("@/lib/mpt", () => ({
+vi.mock("@/lib/mpt", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/mpt")>()),
   mpt: {
     generateScript: vi.fn().mockResolvedValue({ data: { video_script: "A.\n\nB." } }),
   },
@@ -16,7 +17,8 @@ vi.mock("@/lib/serper", () => ({
     sources: [{ title: "t", link: "https://example.com" }],
   }),
 }));
-vi.mock("@/lib/config", () => ({
+vi.mock("@/lib/config", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/config")>()),
   readWebUiSettings: vi.fn().mockResolvedValue({ serper_api_key: "k", persona: "" }),
 }));
 vi.mock("@/lib/audit", () => ({
@@ -29,6 +31,7 @@ import type { NextRequest } from "next/server";
 import { mpt } from "@/lib/mpt";
 import { logActivity } from "@/lib/activity";
 import { auditScript } from "@/lib/audit";
+import { readWebUiSettings } from "@/lib/config";
 import { ENGINE_MAX_SCRIPT_PROMPT_CHARS } from "@/lib/constants";
 
 const generateScript = vi.mocked(mpt.generateScript);
@@ -200,5 +203,89 @@ describe("script route safety layer", () => {
     expect(prompt.length).toBeLessThanOrEqual(ENGINE_MAX_SCRIPT_PROMPT_CHARS);
     // engine default system prompt untouched for explainer
     expect(sent.custom_system_prompt).toBeUndefined();
+  });
+});
+
+describe("script route auto-grounding + persona adherence", () => {
+  beforeEach(() => {
+    vi.mocked(readWebUiSettings).mockResolvedValue({ serper_api_key: "k", persona: "" });
+  });
+
+  it("auto-enables grounding for risky topics when the toggle is unset (auto)", async () => {
+    const res = await POST(req({ video_subject: "The crypto scam that ended in arrest" }));
+    const json = await res.json();
+    expect(json.grounded).toBe(true);
+    expect(json.ground_auto).toBe(true);
+    expect(json.risk_domains).toContain("money");
+    expect(json.sources.length).toBeGreaterThan(0);
+  });
+
+  it("does NOT auto-ground safe topics, and reports ground_auto=false", async () => {
+    const res = await POST(req({ video_subject: "How the Titanic sank in 1912" }));
+    const json = await res.json();
+    expect(json.grounded).toBe(false);
+    expect(json.ground_auto).toBe(false);
+  });
+
+  it("explicit client choices always win over auto-grounding", async () => {
+    const off = await POST(req({
+      video_subject: "The crypto scam that ended in arrest",
+      ground_context: false,
+    }));
+    expect((await off.json()).grounded).toBe(false);
+    const on = await POST(req({
+      video_subject: "How the Titanic sank in 1912",
+      ground_context: true,
+    }));
+    expect((await on.json()).grounded).toBe(true);
+  });
+
+  it("surfaces persona-adherence findings as style warnings", async () => {
+    vi.mocked(readWebUiSettings).mockResolvedValue({
+      serper_api_key: "k",
+      persona: {
+        voice: "Deadpan.",
+        takes: [
+          "Hype culture is a scam sold to desperate beginners",
+          "Cheap tools beat expensive gear every time",
+          "Nobody reads manuals and everybody should",
+        ],
+        signature: "Anyway, that's the uncomfortable question.",
+      },
+    });
+    // Script without any take content or the signature → both findings fire.
+    generateScript.mockResolvedValue({
+      data: { video_script: "The old mill stood empty for thirty years." },
+    });
+    const res = await POST(req({ video_subject: "t" }));
+    const json = await res.json();
+    const rules = json.safety.style.map((f: { rule: string }) => f.rule);
+    expect(rules).toContain("persona-take-missing");
+    expect(rules).toContain("persona-signature-missing");
+  });
+
+  it("does not flag persona adherence when the script cites a take + signature", async () => {
+    vi.mocked(readWebUiSettings).mockResolvedValue({
+      serper_api_key: "k",
+      persona: {
+        voice: "Deadpan.",
+        takes: [
+          "Hype culture is a scam sold to desperate beginners",
+          "Cheap tools beat expensive gear every time",
+          "Nobody reads manuals and everybody should",
+        ],
+        signature: "Anyway, that's the uncomfortable question.",
+      },
+    });
+    generateScript.mockResolvedValue({
+      data: {
+        video_script:
+          "Hype culture is a scam sold to desperate beginners, and this is the receipt.\n\nThe forty dollar gear beat the studio rig.\n\nAnyway, that's the uncomfortable question.",
+      },
+    });
+    const json = await (await POST(req({ video_subject: "t" }))).json();
+    const rules = json.safety.style.map((f: { rule: string }) => f.rule);
+    expect(rules).not.toContain("persona-take-missing");
+    expect(rules).not.toContain("persona-signature-missing");
   });
 });
