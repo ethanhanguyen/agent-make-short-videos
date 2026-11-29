@@ -114,6 +114,31 @@ describe("POST /api/mpt/research", () => {
     );
   });
 
+  it("switches to a keyed stock alternative instead of degrading every idea", async () => {
+    // pexels selected but unkeyed; coverr is keyed — the probe must follow
+    // the usable source, not the dead selection.
+    statusMock.mockImplementation(async (s: unknown) =>
+      s === "pexels"
+        ? { ok: false, gated: true, keyPresent: false, alternative: "coverr" }
+        : { ok: true, gated: true, keyPresent: true, alternative: null },
+    );
+    discoverMock.mockResolvedValue({
+      ideas: [{ subject: "S", keyword: "k w", angle: "a", heat: "h" }],
+      degraded: [],
+      signals: { news: [], paa: [], autocomplete: [], related: [] },
+    });
+    probeMock.mockResolvedValue({
+      probes: new Map([["k w", { state: "ok", clips: 7, term: "k w" }]]),
+      failures: [],
+    });
+    const res = await POST(req({ niche: "n" }));
+    const json = (await res.json()) as { ideas: ScoredIdea[]; degraded: string[]; source: string };
+    expect(json.source).toBe("coverr");
+    expect(json.ideas[0].footage).toBe("ok");
+    expect(json.degraded).toEqual([]);
+    expect(probeMock).toHaveBeenCalledWith(["k w"], "coverr", "cv-key", "9:16");
+  });
+
   it("marks ideas AI-generated for the ofox source without probing", async () => {
     discoverMock.mockResolvedValue({
       ideas: [{ subject: "S", keyword: "k w", angle: "a", heat: "h" }],

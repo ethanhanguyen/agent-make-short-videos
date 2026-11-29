@@ -90,10 +90,18 @@ function strToKeys(v: string): string[] {
 export interface EngineConfigView {
   llm_provider: string;
   providerValues: Record<string, Record<string, string>>;
+  /** Effective material source — always usable (keyed or ungated). When the
+   *  explicit video_source is gated with no key, this is the auto-fallen-back
+   *  keyed source instead of a value that can never work. */
   video_source: string;
   /** False when video_source was resolved from key presence (auto mode) —
    *  the create form stays on "auto" so later key additions are followed. */
   video_source_explicit: boolean;
+  /** True when the explicit video_source is gated but unkeyed and the
+   *  effective source fell back to a keyed one. */
+  video_source_fallback?: boolean;
+  /** The raw config.toml video_source, when it differs from the effective one. */
+  video_source_requested?: string;
   pexels_api_keys: string;
   pixabay_api_keys: string;
   coverr_api_keys: string;
@@ -115,6 +123,9 @@ export async function readEngineConfig(): Promise<EngineConfigView> {
   const coverr_api_keys = keysToString(getRaw(cfg, "coverr_api_keys"));
   const ofox_api_key = s("ofox_api_key");
   const explicitSource = s("video_source");
+  const effectiveSource = effectiveVideoSource(explicitSource, {
+    pexels_api_keys, pixabay_api_keys, coverr_api_keys, ofox_api_key,
+  });
   return {
     llm_provider: s("llm_provider") || "openai",
     providerValues: Object.fromEntries(
@@ -127,11 +138,11 @@ export async function readEngineConfig(): Promise<EngineConfigView> {
         ),
       ]),
     ),
-    video_source:
-      explicitSource ||
-      resolveDefaultSource({ pexels_api_keys, pixabay_api_keys, coverr_api_keys, ofox_api_key }) ||
-      DEFAULT_VIDEO_SOURCE,
+    video_source: effectiveSource,
     video_source_explicit: explicitSource.length > 0,
+    ...(explicitSource && effectiveSource !== explicitSource
+      ? { video_source_fallback: true, video_source_requested: explicitSource }
+      : {}),
     pexels_api_keys,
     pixabay_api_keys,
     coverr_api_keys,
@@ -327,6 +338,26 @@ export function resolveDefaultSource(
   return null;
 }
 
+/**
+ * The material source everything downstream should actually use. Pure.
+ * An explicit source whose key is missing is unusable — badges, probes and
+ * renders would all target a dead source — so it falls back to the first
+ * keyed stock source. resolveDefaultSource never returns ofox, so paid
+ * auto-selection stays impossible. With nothing keyed at all, the explicit
+ * value is kept and the badge reports it honestly.
+ */
+export function effectiveVideoSource(
+  explicitSource: string,
+  keyed: Pick<EngineConfigView, GatedKeyField>,
+): string {
+  if (!explicitSource) return resolveDefaultSource(keyed) ?? DEFAULT_VIDEO_SOURCE;
+  const field = SOURCE_KEY_FIELDS[explicitSource as GatedSource];
+  if (!field) return explicitSource; // ungated source — always usable
+  const present = ((keyed[field] as string | undefined) ?? "").trim().length > 0;
+  if (present) return explicitSource;
+  return resolveDefaultSource(keyed) ?? explicitSource;
+}
+
 /** Shape of the health/config badges consumed by the create page banner. */
 export interface ConfigBadge {
   name: string;
@@ -348,7 +379,15 @@ export function videoSourceBadgeFrom(cfg: EngineConfigView): ConfigBadge {
     return { name: "Video material source", ok: true, hint: `source "${cfg.video_source}" (ungated)` };
   }
   if (status.keyPresent) {
-    return { name: "Video material source", ok: true, hint: `source "${cfg.video_source}" key configured` };
+    const fallbackNote =
+      cfg.video_source_fallback && cfg.video_source_requested
+        ? ` (config asks for "${cfg.video_source_requested}", which has no key)`
+        : "";
+    return {
+      name: "Video material source",
+      ok: true,
+      hint: `source "${cfg.video_source}" key configured${fallbackNote}`,
+    };
   }
   const alt = status.alternative;
   return {

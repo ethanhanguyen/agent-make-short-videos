@@ -137,7 +137,7 @@ describe("DiscoverPanel", () => {
         onApply={() => {}} />,
     );
     expect(screen.getByText("Applied")).toBeInTheDocument();
-    expect(screen.getByText(/Partial signals: news headlines, footage probe failed/)).toBeInTheDocument();
+    expect(screen.getByText(/Partial signals: news headlines, footage probe/)).toBeInTheDocument();
   });
 
   it("shows the empty state when a run returned nothing", () => {
@@ -172,7 +172,7 @@ describe("DiscoverPanel", () => {
     );
     const badge = screen.getByText("⚠ source key missing");
     expect(badge.closest("a")).toHaveAttribute("href", "/settings");
-    expect(screen.getByText(/Partial signals: material source key failed/)).toBeInTheDocument();
+    expect(screen.getByText(/Partial signals: material source key unavailable/)).toBeInTheDocument();
   });
 
   it("runs discovery and persists the results for the next reload", async () => {

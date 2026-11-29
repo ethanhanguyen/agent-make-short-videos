@@ -35,7 +35,7 @@ export async function POST(req: NextRequest) {
     // marked "gen" and the pre-submit cost estimate is the real gate. The
     // caller's selection wins; else the engine config default.
     const cfg = await readEngineConfig();
-    const source = (
+    let source = (
       ["pexels", "pixabay", "coverr", "ofox"].includes(String(body.source))
         ? String(body.source)
         : cfg.video_source
@@ -43,7 +43,18 @@ export async function POST(req: NextRequest) {
     const aspect = (["9:16", "16:9", "1:1"].includes(String(body.aspect))
       ? String(body.aspect)
       : "9:16") as ProbeAspect;
-    const status = await sourceKeyStatus(source);
+    let status = await sourceKeyStatus(source);
+    // Unkeyed selection + a keyed STOCK alternative → probe the alternative
+    // instead of degrading every idea. Mirrors the readEngineConfig fallback;
+    // ofox is excluded — switching to a paid source is never automatic.
+    if (!status.keyPresent && status.alternative && status.alternative !== "ofox") {
+      const switched = status.alternative as ProbeSource;
+      const altStatus = await sourceKeyStatus(switched);
+      if (altStatus.keyPresent) {
+        source = switched;
+        status = altStatus;
+      }
+    }
     if (source === "ofox") {
       if (!status.keyPresent) {
         for (const s of scored) s.footage = "nokey";

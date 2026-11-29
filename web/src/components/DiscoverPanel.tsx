@@ -184,8 +184,9 @@ export function DiscoverPanel({
       )}
       {results && results.degraded.length > 0 && !error && (
         <Alert tone="warn" className="mt-2">
-          Partial signals: {results.degraded.map((d) => DEGRADED_LABELS[d] ?? d).join(", ")} failed
-          this run — ranking is less reliable.
+          Partial signals: {results.degraded.map((d) => DEGRADED_LABELS[d] ?? d).join(", ")}{" "}
+          unavailable this run — footage feasibility wasn't verified for these ideas
+          (ranking itself is unaffected).
         </Alert>
       )}
       {ideas.length > 0 && (

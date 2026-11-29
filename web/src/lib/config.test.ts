@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  effectiveVideoSource,
   resolveDefaultSource,
   sourceKeyStatusFrom,
   videoSourceBadgeFrom,
@@ -79,6 +80,36 @@ describe("resolveDefaultSource", () => {
 
   it("treats whitespace-only keys as missing", () => {
     expect(resolveDefaultSource(cfg({ pixabay_api_keys: "   " }))).toBeNull();
+  });
+});
+
+describe("effectiveVideoSource", () => {
+  it("keeps an explicit source whose key is present", () => {
+    expect(effectiveVideoSource("pexels", cfg({ pexels_api_keys: "k" }))).toBe("pexels");
+  });
+
+  it("falls back to the first keyed source when the explicit one is unkeyed", () => {
+    expect(effectiveVideoSource("pexels", cfg({ pixabay_api_keys: "k" }))).toBe("pixabay");
+  });
+
+  it("keeps the explicit (unkeyed) value when nothing is keyed at all", () => {
+    expect(effectiveVideoSource("pexels", cfg())).toBe("pexels");
+  });
+
+  it("treats whitespace-only keys as missing for the explicit source", () => {
+    expect(effectiveVideoSource("pexels", cfg({ pexels_api_keys: "  ", pixabay_api_keys: "k" }))).toBe("pixabay");
+  });
+
+  it("auto-resolves from key presence when no explicit source is set", () => {
+    expect(effectiveVideoSource("", cfg({ pixabay_api_keys: "k" }))).toBe("pixabay");
+  });
+
+  it("never falls back to the paid ofox source", () => {
+    expect(effectiveVideoSource("pexels", cfg({ ofox_api_key: "sk-of-x" }))).toBe("pexels");
+  });
+
+  it("keeps ungated sources untouched", () => {
+    expect(effectiveVideoSource("wavespeed", cfg())).toBe("wavespeed");
   });
 });
 
