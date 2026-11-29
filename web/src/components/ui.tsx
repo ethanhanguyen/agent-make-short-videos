@@ -23,11 +23,11 @@ export function Button({
 }) {
   const styles = {
     primary:
-      "bg-accent text-white hover:bg-accent-hover disabled:opacity-40 shadow-[0_0_0_1px_rgba(109,124,255,0.4),0_4px_16px_rgba(109,124,255,0.25)]",
+      "bg-accent text-white hover:bg-accent-hover disabled:opacity-55 shadow-[0_0_0_1px_rgba(109,124,255,0.4),0_4px_16px_rgba(109,124,255,0.25)]",
     default:
-      "bg-surface2 text-text border border-border hover:border-border-strong disabled:opacity-40",
-    ghost: "text-muted hover:bg-surface2 hover:text-text disabled:opacity-40",
-    danger: "text-err hover:bg-err/10 disabled:opacity-40",
+      "bg-surface2 text-text border border-border hover:border-border-strong disabled:opacity-55",
+    ghost: "text-muted hover:bg-surface2 hover:text-text disabled:opacity-55",
+    danger: "text-err hover:bg-err/10 disabled:opacity-55",
   }[variant];
   return (
     <button
@@ -46,13 +46,13 @@ export function Label({ children, hint }: { children: ReactNode; hint?: string }
   return (
     <div className="mb-1.5 flex items-baseline justify-between">
       <label className="text-[12px] font-medium text-muted">{children}</label>
-      {hint && <span className="text-[11px] text-muted/60">{hint}</span>}
+      {hint && <span className="text-[11px] text-faint">{hint}</span>}
     </div>
   );
 }
 
 const inputCls =
-  "w-full rounded-lg border border-border bg-surface px-3 py-2 text-[13px] text-text placeholder:text-muted/50 outline-none transition-colors focus:border-accent/60 focus:ring-2 focus:ring-accent/20";
+  "w-full rounded-lg border border-border bg-surface px-3 py-2 text-[13px] text-text placeholder:text-faint outline-none transition-colors focus:border-accent/60 focus:ring-2 focus:ring-accent/20";
 
 export function TextInput(props: React.InputHTMLAttributes<HTMLInputElement>) {
   return <input {...props} className={`${inputCls} ${props.className ?? ""}`} />;

@@ -8,6 +8,7 @@
   --color-border-strong: #323a4e;
   --color-text: #e8eaf2;
   --color-muted: #8b93a7;
+  --color-faint: #7e8696;
   --color-accent: #6d7cff;
   --color-accent-hover: #8b93ff;
   --color-ok: #3ecf8e;
@@ -16,7 +17,9 @@
   --font-sans: ui-sans-serif, -apple-system, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
 }
 
-/* Light theme: same token names, swapped values. Utilities keep working. */
+/* Light theme: same token names, swapped values. Utilities keep working.
+ * Text tiers are real colors (not opacity discounts) so contrast holds:
+ * muted ≈ 6:1 and faint ≥ 4.6:1 on all surfaces (WCAG AA). */
 [data-theme="light"] {
   --color-bg: #f6f7fb;
   --color-surface: #ffffff;
@@ -24,7 +27,8 @@
   --color-border: #e2e6ee;
   --color-border-strong: #c9d0dd;
   --color-text: #1a1e2a;
-  --color-muted: #667089;
+  --color-muted: #5a6379;
+  --color-faint: #646c85;
   --color-accent: #5561f2;
   --color-accent-hover: #4450e0;
   --color-ok: #17995f;

@@ -245,7 +245,7 @@ export default function SettingsPage() {
             />
           </div>
         ))}
-        <p className="text-[11px] text-muted/70">
+        <p className="text-[11px] text-faint">
           Free keys:{" "}
           <a href="https://www.pexels.com/api/" target="_blank" className="underline">
             pexels.com/api
@@ -326,7 +326,7 @@ export default function SettingsPage() {
         {error && <span className="text-[12px] text-err">{error}</span>}
       </div>
 
-      <p className="text-[11px] leading-relaxed text-muted/60">
+      <p className="text-[11px] leading-relaxed text-faint">
         Writes go to <code>engine/config.toml</code> (all other keys preserved, comments
         removed) and <code>engine/webui.json</code>. The engine reads config.toml at
         startup, so restart <code>dev.sh</code> after saving.

@@ -324,7 +324,7 @@ export default function CreatePage() {
                 </button>
               ))}
               {ideasAsOf && (
-                <div className="text-right text-[10px] text-muted/60">
+                <div className="text-right text-[10px] text-faint">
                   search signals as of {new Date(ideasAsOf).toLocaleTimeString()}
                 </div>
               )}
@@ -455,7 +455,7 @@ export default function CreatePage() {
                   {t}
                   <button
                     onClick={() => setTerms(terms.filter((_, j) => j !== i))}
-                    className="text-muted/50 transition-colors hover:text-err"
+                    className="text-faint transition-colors hover:text-err"
                   >
                     ✕
                   </button>
@@ -575,7 +575,7 @@ export default function CreatePage() {
           <div className="flex h-64 flex-col items-center justify-center rounded-xl border border-dashed border-border text-muted">
             <div className="text-3xl">🎬</div>
             <div className="mt-2 text-[13px]">Type a topic and hit Generate.</div>
-            <div className="text-[12px] text-muted/60">
+            <div className="text-[12px] text-faint">
               Progress appears here — script, voiceover, materials, render.
             </div>
           </div>
