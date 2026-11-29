@@ -8,6 +8,23 @@ for cmd in git uv node python3; do
   command -v "$cmd" >/dev/null || { echo "Missing: $cmd — install it first"; exit 1; }
 done
 
+# pnpm: use corepack (ships with Node) or npm as fallback
+if ! command -v pnpm >/dev/null 2>&1; then
+  echo "==> pnpm not found — enabling via corepack/npm"
+  if command -v corepack >/dev/null 2>&1; then
+    corepack enable 2>/dev/null || true
+    corepack prepare pnpm@latest --activate 2>/dev/null || true
+  fi
+  command -v pnpm >/dev/null 2>&1 || npm install -g pnpm
+  command -v pnpm >/dev/null 2>&1 || { echo "Could not install pnpm — install it manually: npm i -g pnpm"; exit 1; }
+fi
+
+# ffmpeg: soft requirement (the engine can auto-download it)
+if ! command -v ffmpeg >/dev/null 2>&1; then
+  echo "⚠ ffmpeg not found — the engine will try to auto-download it."
+  echo "  To install it yourself: brew install ffmpeg (macOS) or your distro's package manager."
+fi
+
 PINNED_TAG="v1.3.11"
 
 if [ ! -d engine ]; then

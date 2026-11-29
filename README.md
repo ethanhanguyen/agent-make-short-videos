@@ -33,28 +33,84 @@ music, and a final MP4 in 9:16 / 16:9 / 1:1 — one click, fully automatic.
   `engine/webui.json` for app-only settings (Serper key).
 
 Docs: [Architecture](docs/ARCHITECTURE.md) · [Configuration](docs/CONFIGURATION.md) ·
-[Video quality](docs/QUALITY.md) · [Troubleshooting](docs/TROUBLESHOOTING.md)
+[Video quality](docs/QUALITY.md) · [Troubleshooting](docs/TROUBLESHOOTING.md) ·
+[Agent install](docs/AGENT_INSTALL.md)
 
 ## Quick start
 
-Requires: Python 3.11+, [uv](https://docs.astral.sh/uv/), Node 20+, pnpm, ffmpeg (auto-detected or auto-downloaded by the engine).
+**Platform:** macOS & Linux (bash). Windows: use WSL. Fresh clone → first video in ~5 minutes.
+
+### 0. Prerequisites
+
+| Need | Check | Install |
+| --- | --- | --- |
+| Python 3.11+ | `python3 --version` | `brew install python@3.11` |
+| [uv](https://docs.astral.sh/uv/) | `uv --version` | `curl -LsSf https://astral.sh/uv/install.sh \| sh` |
+| Node 20+ | `node --version` | `brew install node@20` |
+| pnpm | `pnpm --version` | `corepack enable && corepack prepare pnpm@latest --activate` (or `npm i -g pnpm`) |
+| ffmpeg *(soft)* | `ffmpeg -version` | `brew install ffmpeg` — or let the engine auto-download |
+
+### 1. Clone & set up
 
 ```bash
-./setup.sh     # clone engine @ pinned tag, install deps, seed config.toml
-./dev.sh       # engine :8081 + web UI :3000, opens the browser
+git clone https://github.com/ethanhanguyen/agent-make-short-videos.git
+cd agent-make-short-videos
+./setup.sh
 ```
 
-1. Open **http://localhost:3000/settings** — paste your **LLM provider** key
-   (default preset: Vercel AI Gateway + `zai/glm-5.3-flash`) and a **stock-footage**
-   key (free at [pexels.com/api](https://www.pexels.com/api/),
-   [pixabay.com/api/docs](https://pixabay.com/api/docs/) or
-   [coverr.co/developers](https://coverr.co/developers)).
-   Badges turn green as each service is configured.
-2. Restart `./dev.sh` (the engine reads config.toml at startup).
-3. Open **http://localhost:3000** — type a topic → **Generate video**. Done.
+`setup.sh` clones the pinned MoneyPrinterTurbo engine (v1.3.11), installs its
+Python deps with uv, seeds `engine/config.toml` with quality defaults on a
+free port (8081 by default), creates `web/.env.local`, and installs web deps.
+First run takes 2–5 minutes.
 
-> **Minimum viable keys**: 1× LLM key + 1× footage key. Voiceover (Edge TTS),
-> subtitles and rendering are free and local.
+**✅ Verify:** the script ends with `✅ Setup complete … engine on :<PORT>` and `engine/config.toml` + `web/node_modules` exist.
+
+### 2. Run
+
+```bash
+./dev.sh
+```
+
+Starts the engine and the web UI together (engine log: `/tmp/mpt-engine.log`)
+and opens the browser.
+
+**✅ Verify:** `curl http://127.0.0.1:8081/ping` prints `"pong"`, and http://localhost:3000 loads (adjust the port to what setup.sh printed).
+
+### 3. Configure (once)
+
+Open **http://localhost:3000/settings** and fill in exactly two things:
+
+1. **LLM provider** — default preset: **Vercel AI Gateway** (`AI_GATEWAY_API_KEY` + model `zai/glm-5.3-flash`), or any OpenAI-compatible provider
+2. **Stock footage key** — free at [pexels.com/api](https://www.pexels.com/api/), [pixabay.com/api/docs](https://pixabay.com/api/docs/) or [coverr.co/developers](https://coverr.co/developers)
+
+Click **Save**, then **restart `./dev.sh`** (the engine reads config.toml at
+startup only). Everything else — voiceover, subtitles, rendering — is free and local.
+
+**✅ Verify:** all status badges on the Settings page are green.
+
+### 4. Create your first video
+
+Open **http://localhost:3000** → type a topic → **Generate video**.
+
+**✅ Verify:** the task card runs through *Script → Voiceover → Subtitles →
+Materials → Rendering* and ends with an inline player + download button.
+First render takes 1–4 minutes; later ones are faster (warm caches).
+
+Stuck? → [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).
+
+### Install with a coding agent
+
+Let Claude Code / OpenCode / Cursor do all of the above. Paste this into your agent:
+
+```text
+Read https://raw.githubusercontent.com/ethanhanguyen/agent-make-short-videos/main/docs/AGENT_INSTALL.md
+and follow it to set up, configure, and verify this repo (~/agent-make-short-videos).
+Only ask me for the API keys that are missing (LLM + one stock-footage source).
+```
+
+The agent checks prerequisites, runs setup, starts both services, asks you
+only for missing keys, applies them, and finishes with a rendered test video
+as proof. Full procedure: [docs/AGENT_INSTALL.md](docs/AGENT_INSTALL.md).
 
 ## LLM configuration (Vercel AI Gateway + GLM)
 
