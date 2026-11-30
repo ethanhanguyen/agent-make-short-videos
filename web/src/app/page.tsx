@@ -67,6 +67,7 @@ import {
 import { scanScriptSafety, type SafetyScan } from "@/lib/scriptSafety";
 import type { ScriptAudit } from "@/lib/audit";
 import { DiscoverPanel } from "@/components/DiscoverPanel";
+import { ScriptReview } from "@/components/ScriptReview";
 import type { ScoredIdea } from "@/lib/discovery";
 import type { GenerateTaskRequest, VideoAspect } from "@/lib/mpt";
 import { Alert, describeHelperError } from "@/components/ui";
@@ -336,7 +337,10 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
   // User prompt add-ons (co-pilot section): a not-to-do list and opt-in
   // quality bars, composed with the Advanced override into one user block.
   const [avoid, setAvoid] = useState("");
-  const [criteria, setCriteria] = useState<string[]>([]);
+  // Quality bars default ON: they are strictly-good instructions (factual /
+  // authentic / viral) — a knob the user has to discover and switch on is a
+  // decision the pipeline should have made. Unchecking stays possible.
+  const [criteria, setCriteria] = useState<string[]>(QUALITY_CRITERIA.map((c) => c.id));
 
   // Create-page steps: exactly one open at a time (null = all collapsed).
   const [openStep, setOpenStep] = useState<CreateStep | null>("discover");
@@ -1539,93 +1543,47 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
                   : " · nothing dropped"}
             </p>
           )}
-          {/* Generation-loop scorecard: the winner's deterministic score and
-              the losing candidates. Swap is disabled once the script is
-              hand-edited — an edit is work the swap must not clobber. */}
-          {scriptScore !== null && script.trim() && (
+          {/* Generation-loop alternatives: the losing candidates from
+              best-of-N. Swap is disabled once the script is hand-edited —
+              an edit is work the swap must not clobber. The score lives in
+              the Script review panel now. */}
+          {alternates.length > 0 && script.trim() && (
             <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px]">
-              <span className={scriptScore >= 80 ? "text-ok" : "text-warn"}>
-                score {scriptScore}/100
-              </span>
-              {alternates.length > 0 &&
-                (scriptEdited ? (
-                  <span className="text-faint">alternatives hidden — you edited this draft</span>
-                ) : (
-                  alternates.map((alt, i) => (
-                    <button
-                      key={alt.variant ?? i}
-                      onClick={() => {
-                        setAlternates([
-                          ...alternates.filter((a) => a !== alt),
-                          { variant: null, script, score: scriptScore ?? 0 },
-                        ]);
-                        setScript(alt.script);
-                        setScriptScore(alt.score);
-                        window.scrollTo({ top: 0, behavior: "smooth" });
-                      }}
-                      className="text-muted underline-offset-2 hover:text-text hover:underline"
-                    >
-                      alt {i + 1} ({alt.score})
-                    </button>
-                  ))
-                ))}
+              {scriptEdited ? (
+                <span className="text-faint">alternatives hidden — you edited this draft</span>
+              ) : (
+                alternates.map((alt, i) => (
+                  <button
+                    key={alt.variant ?? i}
+                    onClick={() => {
+                      setAlternates([
+                        ...alternates.filter((a) => a !== alt),
+                        { variant: null, script, score: scriptScore ?? 0 },
+                      ]);
+                      setScript(alt.script);
+                      setScriptScore(alt.score);
+                      window.scrollTo({ top: 0, behavior: "smooth" });
+                    }}
+                    className="text-muted underline-offset-2 hover:text-text hover:underline"
+                  >
+                    alt {i + 1} ({alt.score})
+                  </button>
+                ))
+              )}
             </div>
           )}
-          {scriptIssues.length > 0 && (
-            <Alert tone="warn" className="mt-2">
-              <div className="mb-1 font-medium">Script check:</div>
-              <ul className="list-disc pl-4">
-                {scriptIssues.map((issue, i) => (
-                  <li key={i}>{issue}</li>
-                ))}
-              </ul>
-            </Alert>
-          )}
-          {safetyScan.policy.length > 0 && (
-            <Alert tone="error" className="mt-2">
-              <div className="mb-1 font-medium">
-                Monetization risk — this script cannot be rendered until fixed:
-              </div>
-              <ul className="list-disc pl-4">
-                {safetyScan.policy.map((f, i) => (
-                  <li key={i}>{f.message}</li>
-                ))}
-              </ul>
-            </Alert>
-          )}
-          {safetyScan.style.length > 0 && (
-            <Alert tone="warn" className="mt-2">
-              <div className="mb-1 font-medium">AI-writing tells (inauthentic-content risk):</div>
-              <ul className="list-disc pl-4">
-                {safetyScan.style.map((f, i) => (
-                  <li key={i}>{f.message}</li>
-                ))}
-              </ul>
-            </Alert>
-          )}
-          {factWarnings.length > 0 && (
-            <Alert tone="warn" className="mt-2">
-              <div className="mb-1 font-medium">Facts your research sources don't support:</div>
-              <ul className="list-disc pl-4">
-                {factWarnings.map((w, i) => (
-                  <li key={i}>{w}</li>
-                ))}
-              </ul>
-            </Alert>
-          )}
-          {audit && audit.findings.length > 0 && (
-            <Alert tone="warn" className="mt-2">
-              <div className="mb-1 font-medium">
-                Policy audit (at generation{groundingSourceCount > 0 ? `, ${groundingSourceCount} research sources` : ""}):
-              </div>
-              <ul className="list-disc pl-4">
-                {audit.findings.map((f, i) => (
-                  <li key={i}>
-                    <b>{f.category}</b>: {f.note}
-                  </li>
-                ))}
-              </ul>
-            </Alert>
+          {/* ONE consolidated review list (severity-ordered, blocking pinned
+              top) instead of four stacked alert boxes — see ScriptReview. */}
+          {script.trim() && (
+            <ScriptReview
+              issues={scriptIssues}
+              policy={safetyScan.policy}
+              style={safetyScan.style}
+              factWarnings={factWarnings}
+              audit={audit}
+              groundingSourceCount={groundingSourceCount}
+              score={scriptScore}
+            />
           )}
           <div className="mt-2 flex flex-wrap gap-2">
             <Button
@@ -1639,14 +1597,6 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
               {scriptStatus === "loading" ? <Spinner /> : "📝"} Generate script
             </Button>
             <Button
-              variant="default"
-              onClick={runVariants}
-              disabled={variantsLoading || !topic.trim()}
-              title="Generate 3 script versions with different structural angles, each with its own footage terms — pick the best-aligned one before rendering"
-            >
-              {variantsLoading ? <Spinner /> : "🎲"} Generate versions
-            </Button>
-            <Button
               variant="ghost"
               onClick={() => runTerms()}
               disabled={termsStatus === "loading" || !script.trim()}
@@ -1654,88 +1604,6 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
               {termsStatus === "loading" ? <Spinner /> : "🏷"} Footage terms
             </Button>
           </div>
-          {variantsError && (
-            <Alert
-              tone="error"
-              className="mt-2"
-              action={variantsError.includes("LLM") ? { label: "Fix in Settings", href: "/settings" } : undefined}
-            >
-              {describeHelperError(variantsError).message}
-            </Alert>
-          )}
-          {variants && (
-            <div className="mt-3 space-y-2">
-              <div className="flex flex-wrap items-center gap-1.5">
-                {variantsLoading && (
-                  <span className="text-[11px] text-muted">Generating versions in parallel…</span>
-                )}
-                {variants.map((v, i) => (
-                  <button
-                    key={v.id}
-                    onClick={() => setActiveVariant(i)}
-                    className={`rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors ${
-                      activeVariant === i
-                        ? "border-accent/50 bg-accent/10 text-accent"
-                        : v.error
-                          ? "border-err/30 text-err"
-                          : "border-border text-muted hover:border-accent/40"
-                    }`}
-                  >
-                    {v.label}
-                    {!v.error && v.script && (
-                      <span className="ml-1 text-faint">≈{estimateSeconds(v.script, voiceRate)}s</span>
-                    )}
-                  </button>
-                ))}
-              </div>
-              {typeof activeVariant === "number" && variants[activeVariant] && (
-                <div className="rounded-lg border border-border bg-surface2 p-3">
-                  {variants[activeVariant].error ? (
-                    <Alert tone="error">
-                      {describeHelperError(variants[activeVariant].error ?? "").message}
-                    </Alert>
-                  ) : (
-                    <>
-                      <div className="whitespace-pre-wrap text-[12px] leading-relaxed text-text">
-                        {variants[activeVariant].script || "…"}
-                      </div>
-                      {variants[activeVariant].issues.length > 0 && (
-                        <div className="mt-2 text-[11px] text-warn">
-                          {variants[activeVariant].issues.join(" · ")}
-                        </div>
-                      )}
-                      {variants[activeVariant].terms.length > 0 && (
-                        <div className="mt-2 flex flex-wrap gap-1">
-                          {variants[activeVariant].terms.map((t, ti) => (
-                            <span
-                              key={ti}
-                              className="rounded-md bg-surface px-1.5 py-0.5 text-[10px] text-muted"
-                            >
-                              {t}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                      <div className="mt-2 flex items-center gap-2">
-                        <Button
-                          variant="primary"
-                          className="px-3 py-1.5 text-[12px]"
-                          onClick={() => applyVariant(activeVariant)}
-                        >
-                          Use this version
-                        </Button>
-                        {variants[activeVariant].terms.length > 0 && (
-                          <span className="text-[10px] text-faint">
-                            loads script + {variants[activeVariant].terms.length} beat terms
-                          </span>
-                        )}
-                      </div>
-                    </>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
           {scriptError && (
             <Alert
               tone="error"
@@ -1870,51 +1738,6 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
           </form>
           <p className="mt-1 text-[11px] leading-relaxed text-muted">{FOOTAGE_TERMS_HINT}</p>
 
-          {/* Not-to-do list + quality bars — composed with the Advanced
-              override into one user prompt block (budget shown live). */}
-          <div className="mt-3 border-t border-border pt-3">
-            <Label hint={`${composedUserPrompt.length}/${USER_PROMPT_BUDGET_CHARS} chars`}>
-              Not-to-do list
-            </Label>
-            <TextInput
-              placeholder="e.g. no clichés, no statistics, never say “in today's world”"
-              value={avoid}
-              onChange={(e) => setAvoid(e.target.value)}
-              maxLength={USER_PROMPT_BUDGET_CHARS}
-            />
-            <div className="mt-2 flex flex-wrap gap-1.5">
-              {QUALITY_CRITERIA.map((c) => {
-                const on = criteria.includes(c.id);
-                return (
-                  <button
-                    key={c.id}
-                    title={c.block}
-                    onClick={() =>
-                      setCriteria((cur) =>
-                        on ? cur.filter((x) => x !== c.id) : [...cur, c.id],
-                      )
-                    }
-                    aria-pressed={on}
-                    className={`rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors ${
-                      on
-                        ? "border-accent/50 bg-accent/10 text-accent"
-                        : "border-border text-muted hover:border-accent/40"
-                    }`}
-                  >
-                    {on ? "✓ " : "+ "}
-                    {c.label}
-                  </button>
-                );
-              })}
-            </div>
-            {promptOverBudget && (
-              <Alert tone="warn" className="mt-2">
-                Composed script prompt is {composedUserPrompt.length} chars — over the{" "}
-                {USER_PROMPT_BUDGET_CHARS} budget (override + not-to-do + quality bars). The
-                generator drops lowest-priority blocks first; trim here to keep control.
-              </Alert>
-            )}
-          </div>
           <StepContinue
             label="Script ready →"
             disabled={!script.trim()}
@@ -1963,6 +1786,149 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
               onChange={(e) => setScriptPrompt(e.target.value)}
             />
           </div>
+          {/* Not-to-do list + quality bars — composed with the override into
+              one user prompt block (budget shown live). Lives in Advanced:
+              the quality bars are default-on, so the primary flow never
+              needs this unless the user is steering deliberately. */}
+          <div>
+            <Label hint={`${composedUserPrompt.length}/${USER_PROMPT_BUDGET_CHARS} chars`}>
+              Not-to-do list
+            </Label>
+            <TextInput
+              placeholder="e.g. no clichés, no statistics, never say “in today's world”"
+              value={avoid}
+              onChange={(e) => setAvoid(e.target.value)}
+              maxLength={USER_PROMPT_BUDGET_CHARS}
+            />
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {QUALITY_CRITERIA.map((c) => {
+                const on = criteria.includes(c.id);
+                return (
+                  <button
+                    key={c.id}
+                    title={c.block}
+                    onClick={() =>
+                      setCriteria((cur) =>
+                        on ? cur.filter((x) => x !== c.id) : [...cur, c.id],
+                      )
+                    }
+                    aria-pressed={on}
+                    className={`rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                      on
+                        ? "border-accent/50 bg-accent/10 text-accent"
+                        : "border-border text-muted hover:border-accent/40"
+                    }`}
+                  >
+                    {on ? "✓ " : "+ "}
+                    {c.label}
+                  </button>
+                );
+              })}
+            </div>
+            {promptOverBudget && (
+              <Alert tone="warn" className="mt-2">
+                Composed script prompt is {composedUserPrompt.length} chars — over the{" "}
+                {USER_PROMPT_BUDGET_CHARS} budget (override + not-to-do + quality bars). The
+                generator drops lowest-priority blocks first; trim here to keep control.
+              </Alert>
+            )}
+          </div>
+          {/* Manual version curation (power tool): 3 script versions with
+              different structural angles, each with its own footage terms.
+              Lives in Advanced — the primary flow is Generate (scored,
+              best-of-N) + the alternatives row in the co-pilot. */}
+          <div className="border-t border-border pt-3">
+            <Button
+              variant="default"
+              onClick={runVariants}
+              disabled={variantsLoading || !topic.trim()}
+              title="Generate 3 script versions with different structural angles, each with its own footage terms — pick the best-aligned one before rendering"
+            >
+              {variantsLoading ? <Spinner /> : "🎲"} Generate versions (3 angles + terms)
+            </Button>
+            {variantsError && (
+              <Alert
+                tone="error"
+                className="mt-2"
+                action={variantsError.includes("LLM") ? { label: "Fix in Settings", href: "/settings" } : undefined}
+              >
+                {describeHelperError(variantsError).message}
+              </Alert>
+            )}
+            {variants && (
+              <div className="mt-3 space-y-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {variantsLoading && (
+                    <span className="text-[11px] text-muted">Generating versions in parallel…</span>
+                  )}
+                  {variants.map((v, i) => (
+                    <button
+                      key={v.id}
+                      onClick={() => setActiveVariant(i)}
+                      className={`rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                        activeVariant === i
+                          ? "border-accent/50 bg-accent/10 text-accent"
+                          : v.error
+                            ? "border-err/30 text-err"
+                            : "border-border text-muted hover:border-accent/40"
+                      }`}
+                    >
+                      {v.label}
+                      {!v.error && v.script && (
+                        <span className="ml-1 text-faint">≈{estimateSeconds(v.script, voiceRate)}s</span>
+                      )}
+                    </button>
+                  ))}
+                </div>
+                {typeof activeVariant === "number" && variants[activeVariant] && (
+                  <div className="rounded-lg border border-border bg-surface2 p-3">
+                    {variants[activeVariant].error ? (
+                      <Alert tone="error">
+                        {describeHelperError(variants[activeVariant].error ?? "").message}
+                      </Alert>
+                    ) : (
+                      <>
+                        <div className="whitespace-pre-wrap text-[12px] leading-relaxed text-text">
+                          {variants[activeVariant].script || "…"}
+                        </div>
+                        {variants[activeVariant].issues.length > 0 && (
+                          <div className="mt-2 text-[11px] text-warn">
+                            {variants[activeVariant].issues.join(" · ")}
+                          </div>
+                        )}
+                        {variants[activeVariant].terms.length > 0 && (
+                          <div className="mt-2 flex flex-wrap gap-1">
+                            {variants[activeVariant].terms.map((t, ti) => (
+                              <span
+                                key={ti}
+                                className="rounded-md bg-surface px-1.5 py-0.5 text-[10px] text-muted"
+                              >
+                                {t}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                        <div className="mt-2 flex items-center gap-2">
+                          <Button
+                            variant="primary"
+                            className="px-3 py-1.5 text-[12px]"
+                            onClick={() => applyVariant(activeVariant)}
+                          >
+                            Use this version
+                          </Button>
+                          {variants[activeVariant].terms.length > 0 && (
+                            <span className="text-[10px] text-faint">
+                              loads script + {variants[activeVariant].terms.length} beat terms
+                            </span>
+                          )}
+                        </div>
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
           <div>
             <Label>Material source</Label>
             <Select
@@ -1989,7 +1955,7 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
             <Toggle
               checked={groundContext}
               onChange={setGroundContext}
-              label="Ground script in live web context (1 Serper query)"
+              label="Ground script in live web research (auto-enables on risky / claim-dense topics)"
             />
             {groundAutoNote && (
               <p className="mt-1 text-[11px] text-warn">{groundAutoNote}</p>
