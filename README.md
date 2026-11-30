@@ -6,15 +6,25 @@ A professional web UI on top of a [MoneyPrinterTurbo](https://github.com/harry07
 engine: AI narration script, real stock footage, voiceover, burned subtitles,
 music, and a final MP4 in 9:16 / 16:9 / 1:1 — one click, fully automatic.
 
+![Short Video Studio — create page with a finished video](docs/assets/screenshot-create.png)
+
+![Settings — live validation badges for every service](docs/assets/screenshot-settings.png)
+
+**Who it's for:** creators running faceless YouTube / TikTok / Reels channels
+who want a repeatable, quality-controlled pipeline instead of one-off prompts.
+
+**What you need:** one LLM API key + one free stock-footage key. Voiceover,
+subtitles, rendering and the UI are free and run locally.
+
 | | |
 |---|---|
-| 🎬 **Create** | topic enhancer, script co-pilot with live duration estimate, editable footage terms, live task progress with per-stage labels, inline player + download |
-| 🛡️ **Monetization safety** | channel persona (voice + standing takes + signature, adherence-checked), banned AI-tell lexicon + policy framing rules in the system prompt, deterministic script scanner (AI-tells, medical-cure claims, dangerous how-tos), research fact-lint, LLM policy audit, **channel-similarity preflight** (warns/blocks recycled phrasing + repeated hooks), auto-grounding on risky topics, title↔hook consistency check, upload declaration checklist — every knob adjustable in Settings |
-| 🔍 **Discover** *(optional)* | trending topic ideas for your niche from live Google signals (Serper) distilled by the LLM |
+| 🎬 **Create** | topic enhancer, script co-pilot with live duration estimate, editable footage terms, live per-stage progress, inline player + download |
+| 🛡️ **Monetization safety** | see [Safety guardrails](#safety-guardrails) — the engine alone doesn't protect your channel; this layer does |
+| 🔍 **Discover** *(optional)* | trending topic ideas for your niche from live Google signals (Serper) |
 | ⚙️ **Settings** | LLM provider (Vercel AI Gateway preset), material API keys with rotation, subtitle & codec options, per-service validation badges |
-| 🌗 **Themes** | interchangeable light/dark UI, persisted, respects system preference |
+| 🌗 **Themes** | light/dark UI, persisted, respects system preference |
 
-## Architecture
+## How it works
 
 ```
 ┌────────────────────────────────┐        ┌────────────────────────────────┐
@@ -33,9 +43,20 @@ music, and a final MP4 in 9:16 / 16:9 / 1:1 — one click, fully automatic.
 - Config lives in `engine/config.toml` (engine-owned, written by the Settings page) plus a tiny
   `engine/webui.json` for app-only settings (Serper key).
 
-Docs: [Architecture](docs/ARCHITECTURE.md) · [Configuration](docs/CONFIGURATION.md) ·
-[Video quality](docs/QUALITY.md) · [Troubleshooting](docs/TROUBLESHOOTING.md) ·
-[Agent install](docs/AGENT_INSTALL.md)
+## Safety guardrails
+
+YouTube's monetization review rejects "inauthentic" AI-generated content. The raw
+engine produces videos; this app adds a layer that keeps them monetizable:
+
+- **Channel persona** — voice, standing takes, and a signature phrase, with adherence checking.
+- **AI-tell lexicon + policy framing rules** baked into the system prompt.
+- **Deterministic script scanner** — flags AI-tells, medical-cure claims, dangerous how-tos before rendering.
+- **Research fact-lint + LLM policy audit** — every script gets a second opinion.
+- **Channel-similarity preflight** — warns or blocks recycled phrasing and repeated hooks across your own videos.
+- **Auto-grounding** on risky or claim-dense topics (live web research via Serper).
+- **Title↔hook consistency check** and an upload declaration checklist.
+
+Every knob is adjustable in Settings.
 
 ## Quick start
 
@@ -81,8 +102,8 @@ and opens the browser.
 
 Open **http://localhost:3000/settings** and fill in exactly two things:
 
-1. **LLM provider** — default preset: **Vercel AI Gateway** (`AI_GATEWAY_API_KEY` + model `zai/glm-5.3-flash`), or any OpenAI-compatible provider
-2. **Stock footage key** — free at [pixabay.com/api/docs](https://pixabay.com/api/docs/) or [coverr.co/developers](https://coverr.co/developers) (Pexels is legacy — it no longer issues API keys; existing keys keep working). Leave the source on **Auto** and the best keyed stock source is used per task.
+1. **LLM provider** — default preset: **Vercel AI Gateway** (`AI_GATEWAY_API_KEY`), or any OpenAI-compatible provider
+2. **Stock footage key** — free at [pixabay.com/api/docs](https://pixabay.com/api/docs/) or [coverr.co/developers](https://coverr.co/developers). Leave the source on **Auto** and the best keyed stock source is used per task. (Pexels is legacy: existing keys keep working, but it no longer issues new ones.)
 
 Click **Save**, then **restart `./dev.sh`** (the engine reads config.toml at
 startup only). Everything else — voiceover, subtitles, rendering — is free and local.
@@ -121,7 +142,7 @@ Settings → Provider → **OpenAI / Vercel AI Gateway**:
 | --- | --- |
 | API key | your `AI_GATEWAY_API_KEY` |
 | Base URL | `https://ai-gateway.vercel.sh/v1` |
-| Model id | `zai/glm-5.3-flash` (verify against the gateway's `/v1/models`) |
+| Model id | any model the gateway serves — verify with its `/v1/models` (default: `zai/glm-5.3-flash`) |
 
 One provider serves both the engine (scripts, terms) and the app's helper layer
 (topic enhancement, discovery) — a single key, a single code path over the
@@ -130,19 +151,12 @@ way; leave Base URL empty for native OpenAI.
 
 ## What the UI adds over the raw engine
 
-- **Topic enhancer** — LLM variants of your topic + a hook line (one click inserts it into the script) + stock-footage-friendly terms; one click to apply.
-- **Script co-pilot** — generate → edit → render, with a live duration estimate (language-, pause- and pace-aware). Optional grounding in live web context (Serper). Fixing a weak script *before* the render is the single biggest quality lever (see [docs/QUALITY.md](docs/QUALITY.md)).
-- **Story ordering** — "Match visuals to script order" (default on): terms follow the narration chronologically and clips stay in story order.
-- **Failure-aware states** — engine-offline banner, config-gap preflight, queue-full (429), "engine restarted, record lost" detection, per-stage error cards with retry guidance, engine warning surfacing (e.g. music generation fallback), live AI-generation sub-phases.
-- **Durable history** — task subjects are persisted locally, so finished and failed tasks survive page reloads and engine restarts.
-- **Everything tunable** — language, aspect, voice, video count, script paragraphs, prompt override, material source, clip duration, concat/transition mode, subtitle styling and position, BGM volume — grouped from 2-click simple to full power.
-
-## Security notes
-
-- Secrets live only in gitignored files: `engine/config.toml`, `engine/webui.json`, `web/.env.local`. The engine directory is ignored in its entirety.
-- The Settings page masks key fields (write-only display) and the API key never reaches the browser.
-- The engine binds `127.0.0.1` by default and runs unauthenticated locally; if you expose it, set `api_key` in config.toml — the proxy picks it up from `web/.env.local` (`MPT_API_KEY`).
-- Nothing user-generated (videos, uploads) is committed; they live under `engine/storage/`.
+- **Topic enhancer** — LLM variants of your topic + a hook line + stock-footage-friendly terms; one click to apply.
+- **Script co-pilot** — generate → edit → render, with a live duration estimate. Optional grounding in live web context. Fixing a weak script *before* the render is the single biggest quality lever (see [docs/QUALITY.md](docs/QUALITY.md)).
+- **Story ordering** — "Match visuals to script order" (default on): clips stay in narration order.
+- **Failure-aware states** — engine-offline banner, config-gap preflight, queue-full (429), "engine restarted, record lost" detection, per-stage error cards with retry guidance, live AI-generation sub-phases.
+- **Durable history** — task subjects survive page reloads and engine restarts.
+- **Everything tunable** — language, aspect, voice, video count, script paragraphs, prompt override, material source, clip duration, concat/transition mode, subtitle styling and position, BGM volume.
 
 ## Known limitations
 
@@ -151,6 +165,13 @@ way; leave Base URL empty for native OpenAI.
   state is available in the engine config (`enable_redis`) if you need durability.
 - Engine is pinned to `v1.3.11`; the proxy types mirror that version's schema. Bump the tag in `setup.sh` deliberately.
 - Writing settings drops comments from `config.toml` (values are preserved).
+
+## Security notes
+
+- Secrets live only in gitignored files: `engine/config.toml`, `engine/webui.json`, `web/.env.local`. The engine directory is ignored in its entirety.
+- The Settings page masks key fields (write-only display) and the API key never reaches the browser.
+- The engine binds `127.0.0.1` by default and runs unauthenticated locally; if you expose it, set `api_key` in config.toml — the proxy picks it up from `web/.env.local` (`MPT_API_KEY`).
+- Nothing user-generated (videos, uploads) is committed; they live under `engine/storage/`.
 
 ## Repository layout
 
@@ -166,6 +187,12 @@ way; leave Base URL empty for native OpenAI.
 | `web/src/app/page.tsx` | create page |
 | `web/src/app/settings/page.tsx` | settings page |
 | `docs/` | architecture, configuration, quality, troubleshooting |
+
+## Development
+
+- **Tests:** `cd web && pnpm test` (see `web/src/lib/*.test.ts`).
+- **Bumping the engine:** edit `PINNED_TAG` in `setup.sh`, re-run it, and update
+  the proxy types in `web/src/lib/mpt.ts` to match the new engine schema.
 
 ## License
 
