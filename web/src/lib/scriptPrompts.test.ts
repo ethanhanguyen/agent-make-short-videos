@@ -9,6 +9,7 @@ import {
   NARRATIVE_SYSTEM_PROMPT,
   QUALITY_CRITERIA,
   RANKING_SYSTEM_PROMPT,
+  rankingShapeBlockFor,
   SAFETY_FRAMING_RULES,
   SCRIPT_MODE_HINTS,
 } from "./scriptPrompts";
@@ -82,14 +83,41 @@ describe("NARRATIVE_SYSTEM_PROMPT — safety contract", () => {
     // the deliverable structure: count + criterion in the hook, named entries,
     // #1 payoff — the exact shape the story contract could not express
     expect(RANKING_SYSTEM_PROMPT).toContain("how many items are ranked AND the criterion");
-    expect(RANKING_SYSTEM_PROMPT).toContain("NAMING the item");
+    expect(RANKING_SYSTEM_PROMPT).toContain("NAMES its items");
     expect(RANKING_SYSTEM_PROMPT).toContain("reveal the #1 item");
+    // the entry rule must be COMPATIBLE with the 40–80-word budget: the old
+    // "one paragraph per entry" instruction crammed 5 entries into one
+    // 100+-word paragraph at paragraphs=3 (the audited 60/100 structure hit)
+    expect(RANKING_SYSTEM_PROMPT).toContain("group the ranked items");
+    expect(RANKING_SYSTEM_PROMPT).toContain("Roughly two entries per paragraph");
+    expect(RANKING_SYSTEM_PROMPT).not.toContain("one paragraph per entry");
+    // the broken merge rule ("drop middle entries" → zero entries at 3
+    // paragraphs) is replaced by an honest count adjustment
+    expect(RANKING_SYSTEM_PROMPT).toContain("rank fewer items");
+    expect(RANKING_SYSTEM_PROMPT).not.toContain("drop middle entries");
     // never invent rankings/test results — the fabricated-persona guard at
     // the prompt layer, tuned to the ranking shape
     expect(RANKING_SYSTEM_PROMPT).toContain("never invent test results, measurements or rankings");
     // pipeline-safe constraints mirrored from the engine default
     expect(RANKING_SYSTEM_PROMPT).toContain(SAFETY_FRAMING_RULES);
     expect(RANKING_SYSTEM_PROMPT).toContain(BANNED_STYLE_RULE);
+  });
+
+  it("backs the ranking deliverable server-side when narrative mode runs a claim-dense topic", () => {
+    // the audited 60/100 case: client routing stale → story contract ran a
+    // ranking topic with no deliverable pressure anywhere
+    const block = rankingShapeBlockFor(true, "narrative");
+    expect(block).toContain("This topic promises a ranking");
+    expect(block).toContain("order the entries");
+    expect(block).toContain("40–80 spoken words");
+    // the ranking contract IS the deliverable — no duplicate pressure
+    expect(rankingShapeBlockFor(true, "ranking")).toBe("");
+    // non-claim-dense topics keep the story contract untouched; explainer
+    // gets the pressure too (a "ranked" explainer must still deliver one)
+    expect(rankingShapeBlockFor(false, "narrative")).toBe("");
+    expect(rankingShapeBlockFor(false, "ranking")).toBe("");
+    expect(rankingShapeBlockFor(false, "explainer")).toBe("");
+    expect(rankingShapeBlockFor(true, "explainer")).toContain("This topic promises a ranking");
   });
 
   it("keeps every mode prompt inside the engine's system-prompt cap", () => {

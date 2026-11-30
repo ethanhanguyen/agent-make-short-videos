@@ -94,9 +94,9 @@ Write the narration script for a short vertical video (TikTok/Reels/Shorts) that
 ## Structure (mandatory — one paragraph per beat, in this order):
 1. Hook — states how many items are ranked AND the criterion they are ranked by (what "best" means here: hours saved, cost, durability…). Creates tension in the first 1–3 seconds, never greetings.
 2. Criterion — one short paragraph on how the ranking was judged, so the order means something.
-3. Entries — one paragraph per entry, ranked from worst to best (or counting up), each paragraph NAMING the item and giving one concrete verdict: what it wins at, what it costs you. End each entry with a small open loop into the next.
+3. Entries — group the ranked items into the entry paragraphs, ordered worst to best (or counting up): each paragraph NAMES its items and gives each one a concrete verdict — what it wins at, what it costs you. Roughly two entries per paragraph keeps every paragraph inside the 40–80-word budget; end each paragraph on a small open loop into the next.
 4. Payoff — reveal the #1 item and give the viewer one action to take today.
-If fewer paragraphs are requested than beats, drop middle entries (never the hook, criterion or payoff); if more are requested, add entries. The count promised in the hook must equal the number of entries actually ranked.
+If the requested paragraph count cannot fit every item, rank fewer items and make the count promised in the hook equal the number of entries actually ranked. With fewer paragraphs than beats, merge the criterion into the hook or into the first entries paragraph rather than dropping it. Never drop the hook, the criterion or the payoff.
 
 ## Writing rules:
 1. Every entry paragraph names its item and delivers one concrete, checkable verdict — no vague praise, no statistics-only lines, no lists.
@@ -244,6 +244,27 @@ export function discoveryModeFor(type?: string): ScriptMode {
  */
 export function autoModeForTopic(topic: string): ScriptMode {
   return classifyTopicClaimDensity(topic) ? "ranking" : "narrative";
+}
+
+/**
+ * Server-side backstop for the ranking deliverable: when the topic is
+ * claim-dense but the client chose (or fell back to) the narrative mode,
+ * the story contract still gets the deliverable pressure — hook states
+ * count + criterion, the body orders named entries with verdicts, the
+ * payoff reveals #1, paragraphs stay in budget. Deliberately NOT a contract
+ * swap: an explicit narrative choice is respected; only the deliverable is
+ * non-negotiable. This is the layer that guarantees shape pressure even
+ * when client routing state is stale (the audited 60/100 case).
+ */
+export function rankingShapeBlockFor(claimDense: boolean, mode: ScriptMode): string {
+  // The ranking contract IS the deliverable — no duplicate pressure there.
+  if (!claimDense || mode === "ranking") return "";
+  return (
+    "This topic promises a ranking. The hook must state how many items are ranked and the criterion they are ranked by; " +
+    "the body must order the entries (worst to best or counting up), naming each item with one concrete verdict; " +
+    "the payoff reveals the #1 item and gives the viewer one action. " +
+    "Keep every paragraph 40–80 spoken words — group entries to fit."
+  );
 }
 
 /** Structural angle hints that make script "versions" genuinely diverge even

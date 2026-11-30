@@ -11,6 +11,7 @@ import {
   SAFETY_FRAMING_RULES,
   VARIANT_HINTS,
   composePromptBlocks,
+  rankingShapeBlockFor,
   type ScriptMode,
 } from "@/lib/scriptPrompts";
 import { checkPersonaAdherence, composePersonaBlock, parsePersona } from "@/lib/persona";
@@ -121,6 +122,17 @@ export async function POST(req: NextRequest) {
     // inform the script, not be dropped when the idea was applied.
     const contextHint = String(body.context_hint ?? "").trim();
 
+    // Ranking-deliverable backstop: a claim-dense topic that reaches a
+    // non-ranking contract (explicit narrative/explainer pick, or stale
+    // client routing state) still gets the deliverable pressure — as a
+    // never-droppable contract block, immune to the user-prompt budget
+    // slice. The ranking contract itself needs no block — it IS the
+    // deliverable.
+    const rankingShapeBlock = rankingShapeBlockFor(claimDense, mode);
+    const shapeContract = rankingShapeBlock
+      ? [{ id: "ranking-shape", text: rankingShapeBlock }]
+      : [];
+
     // Budget enforcement via the shared composer (lib/scriptPrompts.ts): the
     // engine SILENTLY truncates overlong script prompts at
     // MAX_SCRIPT_PROMPT_CHARS (app/services/llm.py:860) — we compose the
@@ -133,14 +145,16 @@ export async function POST(req: NextRequest) {
     // default system prompt) needs them as user blocks.
     const composeFor = (hint: string) =>
       composePromptBlocks({
-        contracts:
-          mode === "explainer"
+        contracts: [
+          ...(mode === "explainer"
             ? [
                 { id: "persona", text: personaBlock },
                 { id: "safety", text: `${SAFETY_FRAMING_RULES} ${BANNED_STYLE_RULE}` },
                 { id: "delivery", text: HUMAN_DELIVERY_RULES },
               ]
-            : [],
+            : []),
+          ...shapeContract,
+        ],
         user: userPrompt,
         grounding: groundingBlock,
         // The composer clamps the whole prefixed block so the cap includes the
@@ -240,14 +254,16 @@ export async function POST(req: NextRequest) {
       best.scorecard.failures.length + auditFailureNotes.length > 0
     ) {
       const revisePrompt = composePromptBlocks({
-        contracts:
-          mode === "explainer"
+        contracts: [
+          ...(mode === "explainer"
             ? [
                 { id: "persona", text: personaBlock },
                 { id: "safety", text: `${SAFETY_FRAMING_RULES} ${BANNED_STYLE_RULE}` },
                 { id: "delivery", text: HUMAN_DELIVERY_RULES },
               ]
-            : [],
+            : []),
+          ...shapeContract,
+        ],
         user: [
           userPrompt,
           "A previous draft of this script failed these checks — write a corrected script that passes every one of them, keeping what worked:",
@@ -380,6 +396,7 @@ export async function POST(req: NextRequest) {
         persona_hits: personaFindings.map((f) => f.rule).join(","),
         fact_warnings: factWarnings.length,
         ...(claimDense ? { claim_dense: true } : {}),
+        ...(rankingShapeBlock ? { ranking_shape_block: true } : {}),
         ...(extraQueries.length > 0 ? { keyword_query: videoKeyword.slice(0, 80) } : {}),
         ...(auditFailureNotes.length > 0 ? { audit_fab_findings: auditFailureNotes.length } : {}),
         ...(revised && auditFailureNotes.length > 0 ? { audit_revise: true } : {}),

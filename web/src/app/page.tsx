@@ -188,9 +188,12 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
   // promotion and hook inserts reset it) — drives the overwrite guard.
   const [scriptEdited, setScriptEdited] = useState(false);
   // Manual-topic shape routing: claim-dense typed topics auto-switch to the
-  // ranking contract. `modeTouchedRef` marks an explicit choice (the user's
-  // picker change or an applied idea) — auto-routing never overrides it.
-  const modeTouchedRef = useRef(false);
+  // ranking contract. `modeChoiceTopicRef` records the topic the last
+  // EXPLICIT mode choice was made for — auto-routing runs for any other
+  // topic, so choosing Narrative for the Titanic story never pins Narrative
+  // onto the AI-tools ranking typed next. (A permanent boolean flag was the
+  // audited bug: one early choice disabled routing for the whole session.)
+  const modeChoiceTopicRef = useRef("");
   const [modeAutoNote, setModeAutoNote] = useState<string | null>(null);
   // Generation-loop artifacts: the winner's deterministic score and the
   // losing candidates (best-of-N), swappable until the script is hand-edited.
@@ -345,13 +348,17 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
   // note names the switch; an explicit picker change (modeTouchedRef) is
   // never overridden.
   useEffect(() => {
-    if (!topicHydrated || modeTouchedRef.current) return;
+    if (!topicHydrated) return;
+    // An explicit choice made FOR this topic wins silently — including its
+    // note (the user decided; no guidance needed).
+    if (modeChoiceTopicRef.current === topic) return;
     const next = autoModeForTopic(topic);
-    // Note only on an actual switch; setting null otherwise clears a stale
-    // note from a previous ranking topic (same-value setState is a no-op).
+    // The note explains the contract while auto-routing governs this topic
+    // (not just the transition instant — a transition-scoped note is
+    // cleared by this effect's own re-run after scriptMode settles).
     setModeAutoNote(
-      next === "ranking" && next !== scriptMode
-        ? "Ranking topic detected — switched to the ranking contract (change it in the Delivery row)."
+      next === "ranking"
+        ? "Ranking topic detected — using the ranking contract (change it in the Delivery row)."
         : null,
     );
     if (next !== scriptMode) setScriptMode(next);
@@ -1196,9 +1203,9 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
               // Shape routing: the idea's content type picks the script
               // contract, so the user never has to know the modes exist.
               setScriptMode(discoveryModeFor(scored.idea.type));
-              // The idea made the explicit mode choice — later topic edits
-              // keep it instead of re-routing on every keystroke.
-              modeTouchedRef.current = true;
+              // The idea made the explicit mode choice — scoped to this
+              // topic: editing the topic re-arms auto-routing.
+              modeChoiceTopicRef.current = scored.idea.subject;
               setModeAutoNote(null);
               setOpenStep("topic");
             }}
@@ -1545,8 +1552,9 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
                 className="w-[9.5rem]"
                 value={scriptMode}
                 onChange={(v) => {
-                  // Explicit user choice — auto-routing stops here.
-                  modeTouchedRef.current = true;
+                  // Explicit user choice — scoped to THIS topic: a different
+                  // topic re-arms auto-routing (see modeChoiceTopicRef).
+                  modeChoiceTopicRef.current = topic;
                   setModeAutoNote(null);
                   setScriptMode(v as ScriptMode);
                 }}
