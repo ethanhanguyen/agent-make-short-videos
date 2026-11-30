@@ -12,6 +12,7 @@ describe("ScriptReview", () => {
     render(
       <ScriptReview
         issues={["2 paragraphs but 3 beats requested"]}
+        promiseWarnings={[]}
         policy={[finding("dangerous-howto", "Reads as instructions for a dangerous chemical mix.")]}
         style={[finding("delve", "“delve” is an AI-writing tell.")]}
         factWarnings={["“1912” doesn't appear in your research."]}
@@ -37,6 +38,7 @@ describe("ScriptReview", () => {
     render(
       <ScriptReview
         issues={[]}
+        promiseWarnings={[]}
         policy={[]}
         style={[]}
         factWarnings={[]}
@@ -53,6 +55,7 @@ describe("ScriptReview", () => {
     render(
       <ScriptReview
         issues={[]}
+        promiseWarnings={[]}
         policy={[]}
         style={[]}
         factWarnings={[]}
@@ -69,6 +72,7 @@ describe("ScriptReview", () => {
     render(
       <ScriptReview
         issues={[]}
+        promiseWarnings={[]}
         policy={[]}
         style={[]}
         factWarnings={[]}
@@ -79,5 +83,32 @@ describe("ScriptReview", () => {
     );
     expect(screen.queryByText(/score \d+\/100/)).toBeNull();
     expect(screen.getByText("✓ passed every check")).toBeInTheDocument();
+  });
+
+  it("shows undelivered promise warnings as their own row (the invisible-80 fix)", () => {
+    // The audited case: score 80, promise dim failed, nothing on screen said
+    // why. The promise row must exist and sit before the fact/style rows.
+    render(
+      <ScriptReview
+        issues={[]}
+        promiseWarnings={[
+          "Hook barely overlaps the title (1/4 content words).",
+          "Title promises a ranking, but the script never orders anything.",
+        ]}
+        policy={[]}
+        style={[]}
+        factWarnings={["“1912” doesn't appear in your research."]}
+        audit={null}
+        groundingSourceCount={0}
+        score={80}
+      />,
+    );
+    const review = screen.getByTestId("script-review");
+    expect(screen.getByText("Title promises a ranking, but the script never orders anything.")).toBeInTheDocument();
+    const promisePos = review.innerHTML.indexOf("Title promise");
+    expect(promisePos).toBeGreaterThan(-1);
+    expect(promisePos).toBeLessThan(review.innerHTML.indexOf("Facts your research"));
+    // a promise failure is not a clean script even with everything else green
+    expect(screen.queryByText("✓ passed every check")).toBeNull();
   });
 });

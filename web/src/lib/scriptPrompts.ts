@@ -4,6 +4,7 @@
 // applied at app/services/llm.py:908 as `custom_system_prompt or DEFAULT_...`).
 
 import { ENGINE_MAX_SYSTEM_PROMPT_CHARS, USER_PROMPT_BUDGET_CHARS, GROUNDING_BLOCK_MAX_CHARS, CONTEXT_HINT_MAX_CHARS, PROMPT_BLOCK_SEPARATOR, ENGINE_MAX_SCRIPT_PROMPT_CHARS } from "./constants";
+import { classifyTopicClaimDensity } from "./topicRisk";
 
 /** Delivery rules shared by every generation path. One copy — the narrative
  *  system prompt composes this block; the explainer path appends it to the
@@ -231,6 +232,18 @@ export const FOOTAGE_TERMS_HINT =
  */
 export function discoveryModeFor(type?: string): ScriptMode {
   return type === "ranking" ? "ranking" : "narrative";
+}
+
+/**
+ * Route a MANUALLY TYPED topic to the script contract. Applied discovery
+ * ideas route via discoveryModeFor (the idea's declared type); free-text
+ * topics have no idea, so the deterministic claim-density classifier does
+ * the same job from the text itself: "best X ranked" → ranking contract,
+ * everything else → story contract. Both routers feed the same rule: the
+ * contract must match the deliverable the title promises.
+ */
+export function autoModeForTopic(topic: string): ScriptMode {
+  return classifyTopicClaimDensity(topic) ? "ranking" : "narrative";
 }
 
 /** Structural angle hints that make script "versions" genuinely diverge even

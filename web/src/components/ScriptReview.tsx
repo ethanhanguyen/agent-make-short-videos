@@ -12,6 +12,9 @@ import type { SafetyFinding } from "@/lib/scriptSafety";
 export interface ScriptReviewProps {
   /** Structural-gate issues (beat contract, word budget, ordering). */
   issues: string[];
+  /** Title↔script promise warnings (hook overlap, undelivered "ranked") —
+   *  the scorecard's promise dimension, computed live so an edit re-checks. */
+  promiseWarnings: string[];
   /** Policy hits — these BLOCK the render in the generate route. */
   policy: SafetyFinding[];
   /** Style hits (AI-tell lexicon, persona adherence, filler). */
@@ -49,6 +52,7 @@ function List({
 
 export function ScriptReview({
   issues,
+  promiseWarnings,
   policy,
   style,
   factWarnings,
@@ -58,6 +62,7 @@ export function ScriptReview({
 }: ScriptReviewProps) {
   const clean =
     issues.length === 0 &&
+    promiseWarnings.length === 0 &&
     policy.length === 0 &&
     style.length === 0 &&
     factWarnings.length === 0 &&
@@ -83,6 +88,13 @@ export function ScriptReview({
         />
       )}
       {issues.length > 0 && <List heading="Structure" tone="warn" items={issues} />}
+      {promiseWarnings.length > 0 && (
+        <List
+          heading="Title promise (deceptive-practices risk)"
+          tone="warn"
+          items={promiseWarnings}
+        />
+      )}
       {factWarnings.length > 0 && (
         <List heading="Facts your research sources don't support" tone="warn" items={factWarnings} />
       )}

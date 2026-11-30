@@ -10,9 +10,10 @@ Ranked by impact. The script and the footage matter ~10× more than render setti
   one visible scene per paragraph, 40–80 words per beat. *Ranking/listicle* enforces the ranking
   contract — count + criterion in the hook, named entries with concrete verdicts in visible order,
   #1 payoff — for "best/ranked/vs" topics, which the story contract turns into anecdote mush.
-  *Explainer* keeps the classic topic-summary behavior for non-story content. Discovery ideas now
-  carry a content-shape `type`, and applying one routes the script mode automatically
-  (ranking → ranking contract, everything else → narrative).
+  *Explainer* keeps the classic topic-summary behavior for non-story content. Mode routing is
+  automatic in both directions: discovery ideas carry a content-shape `type`, and manually typed
+  topics are classified claim-dense client-side — both switch the script mode for you (an explicit
+  picker choice always wins and is never re-routed).
 - **First 3 seconds decide retention.** Put a hook in the first sentence — the ✨ Improve topic button generates one (`hook`). The co-pilot flags a weak (over-long) opening sentence automatically.
 - **Length gate**: the co-pilot continuously checks the script against the 40–90 s spoken window
   (Shorts/Reels/TikTok sweet spot), paragraph-vs-beat count, and per-beat word budget — issues
@@ -31,7 +32,8 @@ YouTube demonetizes or removes channels for what the video *looks like* and *cla
 - **Prompt-level rules** (system layer, never droppable): banned AI-tell lexicon (delve, tapestry, "it's not X, it's Y", filler transitions like "here is where it gets interesting"…), the anti-fabrication rule (never present invented specifics as real measurements — no invented "I tested X for N days" or "saved me N hours"), health claims framed as history/belief only, no step-by-step harm instructions, "alleged" on unproven claims.
 - **Deterministic scanner** (`src/lib/scriptSafety.ts`): runs on every generation, every edit (live, client-side) and every submit (server hard gate). Style hits warn; *policy* hits (medical cures, dangerous mixes, weapons how-tos) **block the render** with the fix named. Story framing ("doctors tried to cure her") is deliberately not flagged.
 - **Fact lint**: with research grounding on, every year/number/proper noun in the script must appear in the research pack — an unmatched claim is exactly where the model invented a specific. Warnings name the spot. **Without** grounding, a narrower fabricated-persona lint takes over: "I tested X for N days" / "saved me N hours a week" patterns are flagged as invented measurements (this is the gate that catches the ungrounded experiment story).
-- **LLM policy audit**: one soft-verdict pass (ok/warn + categorized findings) when the deterministic scan is clean. Advisory only.
+- **LLM policy audit**: one soft-verdict pass (ok/warn + categorized findings) when the deterministic scan is clean. Its `fabricated` category (invented personal experiments) feeds back into the generation loop: it triggers one revise round even at a passing score, with the audit's suggested rewrite injected as the fix list.
+- **Script review panel**: one consolidated severity-ordered list (blocking → structure → title promise → facts → writing tells → opinion audit) instead of four stacked alert boxes; the scorecard score renders inline, and a clean script says so explicitly. Title-promise warnings (hook overlap, an undelivered "ranked") are computed live on every edit — a failing dimension is never invisible behind its number.
 - **Title ↔ hook check**: generated titles are linted against the script's hook — a title the video doesn't deliver is a "deceptive practices" strike. Warnings appear next to the metadata.
 - **Upload checklist** (task card): synthetic-content disclosure (TTS voice = yes), footage/music provenance reminders. AI-generated BGM is safe to monetize; local `resource/songs` tracks are not license-verified — prefer generated music.
 

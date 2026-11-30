@@ -21,7 +21,7 @@ import {
   insertParagraphPauses,
 } from "@/lib/scriptCheck";
 import { factLint, lintFabricatedPersona, scanScriptSafety } from "@/lib/scriptSafety";
-import { auditScript } from "@/lib/audit";
+import { auditScript, type ScriptAudit } from "@/lib/audit";
 import { SCRIPT_SCORE_ACCEPT, scoreScriptCandidate, type ScriptScorecard } from "@/lib/scriptScore";
 import { GROUNDING_BLOCK_MAX_CHARS } from "@/lib/constants";
 
@@ -209,13 +209,36 @@ export async function POST(req: NextRequest) {
       if (c.scorecard.score > best.scorecard.score) best = c;
     }
 
-    // One revise round when the winner misses the accept threshold: same
-    // blocks, user block carries the named failures as the fix list. The
-    // prior draft is deliberately NOT attached — the 2000-char engine cap
-    // would hard-clamp the failure list before the model reads it, and a
-    // diagnosed fresh draft beats a truncated edit.
+    // Tier-2 audit BEFORE the revise decision: the deterministic scorecard
+    // cannot see a soft fabricated-persona claim ("I sat down and ranked…")
+    // — only the audit can. A "fabricated" finding now feeds the revise
+    // round's failure list and can trigger it even at a passing score, so
+    // the loop closes around the audit instead of the audit being
+    // display-only. Policy hits still skip the audit entirely (a script
+    // that fails deterministically doesn't earn a second opinion).
+    const auditFor = (s: string): Promise<ScriptAudit | null> =>
+      body.audit !== false && scanScriptSafety(s).policy.length === 0 && s.trim()
+        ? auditScript(s, subject)
+        : Promise.resolve(null);
+    const preAudit = await auditFor(best.script);
+    const auditFailureNotes = (preAudit?.findings ?? [])
+      .filter((f) => f.category === "fabricated")
+      .map((f) => f.note);
+    // The audit that ships with the script: the winner's pre-revision audit,
+    // replaced by the revision's own audit when a revision ships.
+    let finalAudit = preAudit;
+
+    // One revise round when the winner misses the accept threshold OR the
+    // audit found fabricated-persona claims: same blocks, user block carries
+    // the named failures as the fix list. The prior draft is deliberately
+    // NOT attached — the 2000-char engine cap would hard-clamp the failure
+    // list before the model reads it, and a diagnosed fresh draft beats a
+    // truncated edit.
     let revised = false;
-    if (best.scorecard.score < SCRIPT_SCORE_ACCEPT && best.scorecard.failures.length > 0) {
+    if (
+      (best.scorecard.score < SCRIPT_SCORE_ACCEPT || auditFailureNotes.length > 0) &&
+      best.scorecard.failures.length + auditFailureNotes.length > 0
+    ) {
       const revisePrompt = composePromptBlocks({
         contracts:
           mode === "explainer"
@@ -229,6 +252,7 @@ export async function POST(req: NextRequest) {
           userPrompt,
           "A previous draft of this script failed these checks — write a corrected script that passes every one of them, keeping what worked:",
           ...best.scorecard.failures.map((f) => `- ${f}`),
+          ...auditFailureNotes.map((note) => `- ${note}`),
         ].join("\n"),
         grounding: groundingBlock,
         context: contextHint ? `Why-now framing: ${contextHint}` : "",
@@ -253,15 +277,24 @@ export async function POST(req: NextRequest) {
           requestedParagraphs,
           voiceRate,
         });
-        // Only a strictly better revision replaces the winner — a revise
-        // round that regresses must not ship.
-        if (revScore.score > best.scorecard.score) {
+        const revAudit = await auditFor(revScript);
+        // Ship-rule: a strictly better score always wins; an equal score wins
+        // when the revision removed fabricated-persona findings (the
+        // audit-triggered revise's whole point — same structure, honest
+        // framing).
+        const fabCount = (a: ScriptAudit | null) =>
+          (a?.findings ?? []).filter((f) => f.category === "fabricated").length;
+        if (
+          revScore.score > best.scorecard.score ||
+          (revScore.score === best.scorecard.score && fabCount(revAudit) < fabCount(preAudit))
+        ) {
           best = {
             variantId: best.variantId,
             script: revScript,
             scorecard: revScore,
             composed: { prompt: revisePrompt, droppedBlocks: [], hardClamped: false },
           };
+          finalAudit = revAudit;
           revised = true;
         }
       } catch {
@@ -314,13 +347,9 @@ export async function POST(req: NextRequest) {
       : [];
     const personaClaims = grounded ? [] : lintFabricatedPersona(script);
     safety.style.push(...personaClaims);
-    // Tier-2 LLM audit, only when tier 1 found no policy hit (a script that
-    // already fails deterministically doesn't earn a second opinion). Never
-    // fatal: auditScript returns null on any failure.
-    const audit =
-      body.audit !== false && safety.policy.length === 0 && script.trim()
-        ? await auditScript(script, subject)
-        : null;
+    // Tier-2 audit: computed pre-revision (and re-run for a shipped
+    // revision) so it could inform the revise decision — see auditFor.
+    const audit = finalAudit;
     await logActivity({
       kind: "script",
       input: subject.slice(0, 120),
@@ -352,6 +381,8 @@ export async function POST(req: NextRequest) {
         fact_warnings: factWarnings.length,
         ...(claimDense ? { claim_dense: true } : {}),
         ...(extraQueries.length > 0 ? { keyword_query: videoKeyword.slice(0, 80) } : {}),
+        ...(auditFailureNotes.length > 0 ? { audit_fab_findings: auditFailureNotes.length } : {}),
+        ...(revised && auditFailureNotes.length > 0 ? { audit_revise: true } : {}),
         audit_verdict: audit?.verdict ?? "skipped",
         ...(groundAuto ? { ground_auto: true, risk_domains: risk.domains.join(",") } : {}),
       },

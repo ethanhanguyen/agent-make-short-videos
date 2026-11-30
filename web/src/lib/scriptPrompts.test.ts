@@ -4,6 +4,7 @@ import {
   BANNED_STYLE_RULE,
   composePromptBlocks,
   composeUserScriptPrompt,
+  autoModeForTopic,
   discoveryModeFor,
   NARRATIVE_SYSTEM_PROMPT,
   QUALITY_CRITERIA,
@@ -112,6 +113,19 @@ describe("NARRATIVE_SYSTEM_PROMPT — safety contract", () => {
     for (const mode of ["narrative", "ranking", "explainer"] as const) {
       expect(SCRIPT_MODE_HINTS[mode].length).toBeGreaterThan(20);
     }
+  });
+
+  it("routes manually typed topics by claim density (the invisible-story fix)", () => {
+    // The audited case: a ranking topic typed manually stayed narrative —
+    // the story contract produced anecdote mush wearing a ranking title.
+    expect(autoModeForTopic("The best AI tools ranked: which ones actually save you time")).toBe("ranking");
+    expect(autoModeForTopic("5 best travel apps for solo trips")).toBe("ranking");
+    // narrative topics keep the story contract
+    expect(autoModeForTopic("How the Titanic sank in 1912")).toBe("narrative");
+    expect(autoModeForTopic("The heist that fooled the police")).toBe("narrative");
+    // non-Latin + empty topics never route to ranking (scope rule)
+    expect(autoModeForTopic("十大最佳AI工具排名")).toBe("narrative");
+    expect(autoModeForTopic("")).toBe("narrative");
   });
 
   it("stays inside the engine's 8000-char system-prompt cap even with persona headroom", () => {

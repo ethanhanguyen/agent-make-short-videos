@@ -44,9 +44,9 @@ import {
   FOOTAGE_TERMS_HINT,
   QUALITY_CRITERIA,
   SCRIPT_MODE_HINTS,
-
-  discoveryModeFor,
   VARIANT_HINTS,
+  autoModeForTopic,
+  discoveryModeFor,
 } from "@/lib/scriptPrompts";
 import {
   checkNarrativeScript,
@@ -64,7 +64,7 @@ import {
   type CopilotInputs,
   type CopilotProvenance,
 } from "@/lib/provenance";
-import { scanScriptSafety, type SafetyScan } from "@/lib/scriptSafety";
+import { lintTitleHook, scanScriptSafety, type SafetyScan } from "@/lib/scriptSafety";
 import type { ScriptAudit } from "@/lib/audit";
 import { DiscoverPanel } from "@/components/DiscoverPanel";
 import { ScriptReview } from "@/components/ScriptReview";
@@ -187,6 +187,11 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
   // True once the script text was touched by hand (generation, variant
   // promotion and hook inserts reset it) — drives the overwrite guard.
   const [scriptEdited, setScriptEdited] = useState(false);
+  // Manual-topic shape routing: claim-dense typed topics auto-switch to the
+  // ranking contract. `modeTouchedRef` marks an explicit choice (the user's
+  // picker change or an applied idea) — auto-routing never overrides it.
+  const modeTouchedRef = useRef(false);
+  const [modeAutoNote, setModeAutoNote] = useState<string | null>(null);
   // Generation-loop artifacts: the winner's deterministic score and the
   // losing candidates (best-of-N), swappable until the script is hand-edited.
   const [scriptScore, setScriptScore] = useState<number | null>(null);
@@ -334,6 +339,23 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
       // Private mode / quota — topic stays in memory for this session.
     }
   }, [topicHydrated, topic, appliedIdea, appliedAsOf]);
+  // Manual-topic shape routing: with no applied idea making the choice, the
+  // topic text itself routes the contract — a claim-dense topic ("best X
+  // ranked") gets the ranking contract instead of the story one. A visible
+  // note names the switch; an explicit picker change (modeTouchedRef) is
+  // never overridden.
+  useEffect(() => {
+    if (!topicHydrated || modeTouchedRef.current) return;
+    const next = autoModeForTopic(topic);
+    // Note only on an actual switch; setting null otherwise clears a stale
+    // note from a previous ranking topic (same-value setState is a no-op).
+    setModeAutoNote(
+      next === "ranking" && next !== scriptMode
+        ? "Ranking topic detected — switched to the ranking contract (change it in the Delivery row)."
+        : null,
+    );
+    if (next !== scriptMode) setScriptMode(next);
+  }, [topicHydrated, topic, scriptMode]);
   // User prompt add-ons (co-pilot section): a not-to-do list and opt-in
   // quality bars, composed with the Advanced override into one user block.
   const [avoid, setAvoid] = useState("");
@@ -1046,6 +1068,15 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
     [liveInputs, copilotProvenance, script],
   );
 
+  // Live title↔script promise check — the scorecard's promise dimension,
+  // recomputed on every edit so the review panel explains the score's missing
+  // points (the audited case: score 80 with the ranking deliverable unmet and
+  // nothing on screen saying why).
+  const promiseWarnings = useMemo(
+    () => (script.trim() ? lintTitleHook(topic, script) : []),
+    [topic, script],
+  );
+
   // Any task currently rendering → the form collapses to a sidebar (P6 grid).
   const anyTaskRunning = useMemo(
     () => Object.values(taskPhases).some((p) => p === "running"),
@@ -1165,6 +1196,10 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
               // Shape routing: the idea's content type picks the script
               // contract, so the user never has to know the modes exist.
               setScriptMode(discoveryModeFor(scored.idea.type));
+              // The idea made the explicit mode choice — later topic edits
+              // keep it instead of re-routing on every keystroke.
+              modeTouchedRef.current = true;
+              setModeAutoNote(null);
               setOpenStep("topic");
             }}
           />
@@ -1509,7 +1544,12 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
               <Select
                 className="w-[9.5rem]"
                 value={scriptMode}
-                onChange={(v) => setScriptMode(v as ScriptMode)}
+                onChange={(v) => {
+                  // Explicit user choice — auto-routing stops here.
+                  modeTouchedRef.current = true;
+                  setModeAutoNote(null);
+                  setScriptMode(v as ScriptMode);
+                }}
                 options={[
                   { value: "narrative", label: "Narrative story" },
                   { value: "ranking", label: "Ranking / listicle" },
@@ -1521,6 +1561,9 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
           <p className="-mt-1 mb-2 text-[11px] leading-relaxed text-muted">
             {SCRIPT_MODE_HINTS[scriptMode]}
           </p>
+          {modeAutoNote && (
+            <p className="-mt-1 mb-2 text-[11px] text-warn">{modeAutoNote}</p>
+          )}
           <TextArea
             rows={script ? 6 : 3}
             placeholder="Empty = engine writes the script. Click Generate to draft one, then edit before rendering."
@@ -1577,6 +1620,7 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
           {script.trim() && (
             <ScriptReview
               issues={scriptIssues}
+              promiseWarnings={promiseWarnings}
               policy={safetyScan.policy}
               style={safetyScan.style}
               factWarnings={factWarnings}
