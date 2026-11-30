@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   checkChannelSimilarity,
+  checkTermRepeat,
   overlapPct,
   shingleSet,
 } from "./channelSimilarity";
@@ -100,5 +101,35 @@ describe("checkChannelSimilarity", () => {
     for (let i = 1; i < r.findings.length; i++) {
       expect(r.findings[i - 1].overlapPct).toBeGreaterThanOrEqual(r.findings[i].overlapPct);
     }
+  });
+});
+
+describe("checkTermRepeat (visual repetition guard)", () => {
+  const prior = [
+    { task_id: "t1", subject: "A", terms: ["city skyline timelapse", "Neon Signs"] },
+    { task_id: "t2", subject: "B", terms: ["office desk closeup"] },
+  ];
+
+  it("returns 0% when there is no prior window or no submitted terms", () => {
+    expect(checkTermRepeat([], prior).pct).toBe(0);
+    expect(checkTermRepeat(["city skyline timelapse"], []).pct).toBe(0);
+  });
+
+  it("counts literal term reuse after normalization (case/spacing/punctuation)", () => {
+    const r = checkTermRepeat(["City Skyline  Timelapse", "office desk closeup", "fresh new angle"], prior);
+    expect(r.pct).toBe(Math.round((2 / 3) * 100));
+    expect(r.repeats).toEqual(["city skyline timelapse", "office desk closeup"]);
+    expect(r.sources.map((s) => s.task_id)).toEqual(["t1", "t2"]);
+  });
+
+  it("does not count near-misses (only whole-term reuse is literal reuse)", () => {
+    const r = checkTermRepeat(["city skyline at dusk"], prior);
+    expect(r.pct).toBe(0);
+    expect(r.repeats).toEqual([]);
+  });
+
+  it("dedupes submitted terms before computing the percentage", () => {
+    const r = checkTermRepeat(["neon signs", "NEON SIGNS"], prior);
+    expect(r.pct).toBe(100);
   });
 });

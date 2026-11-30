@@ -533,3 +533,85 @@ describe("generate route channel-corpus preflight", () => {
     );
   });
 });
+
+// ── Probe coverage + channel visual-repetition preflight ────────────────────
+
+describe("generate route terms-probe coverage + visual repeat", () => {
+  it("probes EVERY submitted term (the old 3-term cap left terms 4..N silently unprobed)", async () => {
+    statusMock.mockReturnValue({ ok: true, gated: true, keyPresent: true, alternative: null });
+    probeMock.mockResolvedValue({
+      probes: new Map(
+        ["t1", "t2", "t3", "t4", "t5"].map((t) => [t, { state: "ok", clips: 2, term: t }]),
+      ),
+      failures: [],
+    });
+    const res = await POST(req({ ...BASE_BODY, video_terms: ["t1", "t2", "t3", "t4", "t5"] }));
+    expect(res.status).toBe(200);
+    expect(probeMock).toHaveBeenCalledWith(
+      ["t1", "t2", "t3", "t4", "t5"],
+      "pexels",
+      "px-key",
+      "9:16",
+    );
+    expect(mpt.submitTask).toHaveBeenCalledTimes(1);
+  });
+
+  it("warns (never blocks) when the submitted terms repeat the channel's recent terms", async () => {
+    statusMock.mockReturnValue({ ok: true, gated: true, keyPresent: true, alternative: null });
+    probeMock.mockResolvedValue({
+      probes: new Map([
+        ["nail polish", { state: "ok", clips: 3, term: "nail polish" }],
+        ["manicure", { state: "ok", clips: 3, term: "manicure" }],
+      ]),
+      failures: [],
+    });
+    indexMock.mockResolvedValue({
+      t_prior: {
+        task_id: "t_prior",
+        subject: "Prior video",
+        terms: ["nail polish", "manicure"],
+        ts: Date.now() - 1000,
+      },
+    });
+    const res = await POST(req({
+      ...BASE_BODY,
+      video_script: "A calm story about the sea.\n\nIt ended well for everyone.",
+    }));
+    expect(res.status).toBe(200); // warn-only: submission proceeds
+    expect(mpt.submitTask).toHaveBeenCalledTimes(1);
+    const json = await res.json();
+    const vr = json.safety_preflight.visualRepeat;
+    expect(vr.pct).toBe(100);
+    expect(vr.warned).toBe(true);
+    expect(vr.threshold).toBe(60); // DEFAULT_VISUAL_REPEAT_PCT
+    expect(vr.repeats).toEqual(["nail polish", "manicure"]);
+    expect(vr.sources[0].task_id).toBe("t_prior");
+    expect(vi.mocked(logActivity)).toHaveBeenCalledWith(
+      expect.objectContaining({
+        ok: true,
+        meta: expect.objectContaining({ visual_repeat_pct: 100, visual_repeat_warned: true }),
+      }),
+    );
+  });
+
+  it("fresh terms measure clean: a 0% verdict is present, no warning", async () => {
+    statusMock.mockReturnValue({ ok: true, gated: true, keyPresent: true, alternative: null });
+    probeMock.mockResolvedValue({
+      probes: new Map([
+        ["nail polish", { state: "ok", clips: 3, term: "nail polish" }],
+        ["manicure", { state: "ok", clips: 3, term: "manicure" }],
+      ]),
+      failures: [],
+    });
+    const res = await POST(req({
+      ...BASE_BODY,
+      video_script: "A calm story about the sea.\n\nIt ended well for everyone.",
+    }));
+    const json = await res.json();
+    expect(json.safety_preflight.visualRepeat).toMatchObject({
+      pct: 0,
+      warned: false,
+      threshold: 60,
+    });
+  });
+});

@@ -99,6 +99,41 @@ export const PREVIEW_SAMPLE_TEXT: Record<string, string> = {
 /** Length cap for a variant angle hint appended to the script prompt. */
 export const VARIANT_HINT_MAX_CHARS = 400;
 
+// ── Fused script generation (script + terms + titles in one LLM call) ───────
+/** Title candidates requested alongside the fused script. Linted against the
+ *  script's hook at generation time (lintTitleHook) — the title↔hook promise
+ *  check moves from post-render to script time. */
+export const TITLE_CANDIDATE_COUNT = 3;
+/** Platform title cap used to clamp fused titles (llm.py:1219 tiktok spec:
+ *  100 chars — the tightest of the four platforms). */
+export const FUSED_TITLE_MAX_CHARS = 100;
+/** Token budget for the fused call: script beats + one term each + titles.
+ *  Sized above DISCOVERY_LLM_MAX_TOKENS (3 beats × ~80 words + metadata). */
+export const FUSION_LLM_MAX_TOKENS = 3500;
+/** Fused generation default. A WebUiSettings `script_fusion: false` override
+ *  wins; the engine script+terms path stays as the fallback either way. */
+export const SCRIPT_FUSION_DEFAULT = true;
+/** Rough chars→tokens divisor for ESTIMATED engine-path LLM cost records
+ *  (the engine endpoints return no usage; estimate ≈ 4 chars/token). */
+export const ESTIMATED_CHARS_PER_TOKEN = 4;
+
+// ── Social metadata ─────────────────────────────────────────────────────────
+/** Default platform for social metadata when the request doesn't name one.
+ *  Engine parity: app/services/llm.py:1219 PLATFORM_SPECS keys. */
+export const SOCIAL_PLATFORM_DEFAULT = "tiktok";
+export const SOCIAL_PLATFORMS = [
+  "tiktok",
+  "youtube_shorts",
+  "instagram_reels",
+  "facebook_reels",
+] as const;
+
+// ── Channel visual-repetition guard ─────────────────────────────────────────
+/** Warn when more than this % of the submitted footage terms already appear
+ *  in the recent task window's terms — the visual half of the template-farm
+ *  tell (script similarity can't see it). */
+export const DEFAULT_VISUAL_REPEAT_PCT = 60;
+
 /** UI cap on footage terms — parity with the terms route's clamp
  *  (engine accepts the array unbounded; the route clamps amount to 50). */
 export const MAX_TERMS_UI = 50;
@@ -208,8 +243,13 @@ export const FOOTAGE_PROBE_COVERR_PAGE_SIZE = 6;
  *  Landscape-heavy pools (e.g. 46/50 landscape for "nail polish") must not
  *  badge as "93 clips". */
 export const FOOTAGE_PROBE_PIXABAY_SAMPLE = 12;
-/** Probe budget for the submit-time terms preflight (free API calls). */
-export const FOOTAGE_PROBE_MAX_TERMS = 3;
+/** Submit-time terms preflight probes EVERY submitted term up to this cap
+ *  (free API calls; MAX_TERMS_UI is the UI's own terms cap, so the two
+ *  ceilings are one value by construction). The old 3-term cap left terms
+ *  4..N silently unprobed — a keyed-but-empty term could still reach the
+ *  materials stage, which is the exact failure the preflight exists to
+ *  catch. */
+export const FOOTAGE_PROBE_TERMS_CAP = MAX_TERMS_UI;
 /** Engine parity: VideoAspect.to_resolution (app/models/schema.py:46) —
  *  the engine only accepts renditions at or above these sizes in the
  *  matching orientation, so probes must count the same way. */

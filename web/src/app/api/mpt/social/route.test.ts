@@ -4,10 +4,20 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 // is the deceptive-practices guard: a title the script never delivers must
 // surface as a warning next to the metadata it questions.
 
-vi.mock("@/lib/mpt", () => ({
+vi.mock("@/lib/mpt", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/mpt")>()),
   mpt: {
     socialMetadata: vi.fn(),
   },
+}));
+vi.mock("@/lib/config", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/config")>()),
+  readWebUiSettings: vi.fn().mockResolvedValue({ serper_api_key: "", social_platform: "youtube_shorts" }),
+}));
+vi.mock("@/lib/activity", () => ({ logActivity: vi.fn() }));
+vi.mock("@/lib/costServer", () => ({
+  readPricing: vi.fn().mockResolvedValue({ llm_per_1m_tokens: { default: { input: 0, output: 0 } } }),
+  record: vi.fn().mockResolvedValue(undefined),
 }));
 
 import { POST } from "./route";
@@ -78,5 +88,47 @@ describe("social route", () => {
     const res = await POST(req({ video_subject: "t" }));
     expect(res.status).toBe(502);
     expect((await res.json()).error).toBe("engine down");
+  });
+});
+
+// ── Platform resolution + activity trail ────────────────────────────────────
+
+describe("social route platform + logging", () => {
+  it("uses the settings platform when the request doesn't name one", async () => {
+    socialMetadata.mockResolvedValue({ data: { title: "t", caption: "c", hashtags: [] } });
+    await POST(req({ video_subject: "t", video_script: "s" }));
+    expect(socialMetadata.mock.calls[0][0].platform).toBe("youtube_shorts");
+  });
+
+  it("an explicit request platform overrides the settings default; an invalid one falls back", async () => {
+    socialMetadata.mockResolvedValue({ data: { title: "t", caption: "c", hashtags: [] } });
+    await POST(req({ video_subject: "t", video_script: "s", platform: "instagram_reels" }));
+    expect(socialMetadata.mock.calls[0][0].platform).toBe("instagram_reels");
+    await POST(req({ video_subject: "t", video_script: "s", platform: "myspace" }));
+    expect(socialMetadata.mock.calls[1][0].platform).toBe("youtube_shorts");
+  });
+
+  it("logs success with the platform + lint outcome (this route used to log nothing)", async () => {
+    const { logActivity } = await import("@/lib/activity");
+    socialMetadata.mockResolvedValue({
+      data: { title: "How the Titanic Sank in 1912", caption: "c", hashtags: ["#a"] },
+    });
+    await POST(req({ video_subject: "t", video_script: "In 1912, the Titanic hit an iceberg and sank." }));
+    expect(vi.mocked(logActivity)).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: "social",
+        ok: true,
+        meta: expect.objectContaining({ platform: "youtube_shorts", lint_warnings: 0, hashtags: 1 }),
+      }),
+    );
+  });
+
+  it("logs failures too", async () => {
+    const { logActivity } = await import("@/lib/activity");
+    socialMetadata.mockRejectedValue(new Error("engine down"));
+    await POST(req({ video_subject: "t" }));
+    expect(vi.mocked(logActivity)).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "social", ok: false, error: "engine down" }),
+    );
   });
 });

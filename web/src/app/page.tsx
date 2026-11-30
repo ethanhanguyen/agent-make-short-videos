@@ -168,6 +168,16 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
   const [terms, setTerms] = useState<string[]>([]);
   const [termsStatus, setTermsStatus] = useState<"none" | "loading" | "ready">("none");
   const [termsError, setTermsError] = useState<string | null>(null);
+  // Fused-generation outputs: title candidates (linted against the script at
+  // generation time) and the footage probe verdict for the current terms.
+  const [titles, setTitles] = useState<{ text: string; warnings: string[] }[]>([]);
+  const [footageProbe, setFootageProbe] = useState<{
+    source_label: string;
+    results: { term: string; state: string; clips: number }[];
+    empty_terms: string[];
+  } | null>(null);
+  const [probeStatus, setProbeStatus] = useState<"idle" | "loading">("idle");
+  const [probeError, setProbeError] = useState<string | null>(null);
   // Beat-aligned terms: exactly one visual term per script paragraph, in order.
   const [beatTerms, setBeatTerms] = useState(true);
   // Manual term curation: true once the user adds/edits/deletes a term —
@@ -606,8 +616,47 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
     }
   };
 
-  const runScript = async (force = false) => {
-    if (!topic.trim()) return;
+  /** Footage feasibility probe for the CURRENT terms — runs right after the
+   *  script/terms exist, before any voiceover/render spend. Advisory: every
+   *  outcome (ok/empty/failed/error) is surfaced in the co-pilot, none silent. */
+  const runProbe = async (termsList: string[]) => {
+    if (termsList.length === 0) return;
+    setProbeStatus("loading");
+    setProbeError(null);
+    try {
+      const r = await fetch("/api/mpt/probe-terms", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          terms: termsList,
+          video_subject: topic,
+          aspect,
+          // Explicit source selection is respected; "auto" lets the route
+          // resolve the best keyed source, same as the submit preflight.
+          ...(source !== "auto" ? { source } : {}),
+        }),
+      });
+      const j = await r.json();
+      if (j.error) {
+        setProbeError(j.error);
+        setFootageProbe(null);
+      } else if (Array.isArray(j.results)) {
+        setFootageProbe(j);
+      } else {
+        // A malformed response is a failure, not an empty verdict — surface
+        // it, never render garbage as "0/N terms have clips".
+        setProbeError("unexpected probe response");
+        setFootageProbe(null);
+      }
+    } catch (err) {
+      setProbeError(err instanceof Error ? err.message : "network error");
+      setFootageProbe(null);
+    } finally {
+      setProbeStatus("idle");
+    }
+  };
+
+  const runScript = async (force = false) => {    if (!topic.trim()) return;
     // Overwrite guard (mirrors runTerms' terms guard): a hand-edited script
     // or curated terms are work — regeneration must never clobber them
     // silently. `force` comes from the inline confirmation.
@@ -657,11 +706,21 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
         setScriptEdited(false);
         setScriptScore(json.scorecard?.score ?? null);
         setAlternates(json.alternates ?? []);
-        // Beat-aligned terms need beats; the first finished draft is the
-        // first moment terms can be right. Fetch once, only when there are
-        // no curated terms to protect. Explicit script: the closure still
-        // holds the pre-generation textarea.
-        if (beatTerms && !termsEdited && terms.length === 0) {
+        // Fused generation returns beat-aligned terms + linted title
+        // candidates alongside the script. Terms respect the curated-terms
+        // guard (a hand edit is work, never silently replaced); with no fused
+        // terms the beat-aligned terms route runs as before.
+        setTitles(Array.isArray(json.titles) ? json.titles : []);
+        if (Array.isArray(json.terms) && json.terms.length > 0 && !termsEdited) {
+          setTerms(json.terms);
+          setTermsStatus("ready");
+          setTermsEdited(false);
+          void runProbe(json.terms);
+        } else if (beatTerms && !termsEdited && terms.length === 0) {
+          // Beat-aligned terms need beats; the first finished draft is the
+          // first moment terms can be right. Fetch once, only when there are
+          // no curated terms to protect. Explicit script: the closure still
+          // holds the pre-generation textarea.
           void runTerms(false, json.script);
         }
         setAudit(json.audit ?? null);
@@ -726,6 +785,8 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
         setTerms(json.terms ?? []);
         setTermsStatus("ready");
         setTermsEdited(false);
+        // Fresh terms → fresh probe verdict (the previous one is stale).
+        if ((json.terms ?? []).length > 0) void runProbe(json.terms);
       }
     } catch (err) {
       setTermsError(err instanceof Error ? err.message : "network error");
@@ -816,6 +877,31 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
     );
     setActiveVariant(0);
     try {
+      // ONE grounding research for the whole variant run (the script route
+      // re-runs Serper per call otherwise) — fetched here, passed to every
+      // candidate. If the fetch fails, the per-call auto-grounding fallback
+      // still applies (degraded, not broken).
+      let groundingBlock = "";
+      let groundingSources: { title: string; link: string }[] = [];
+      if (groundContext) {
+        try {
+          const gr = await fetch("/api/mpt/grounding", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              video_subject: topic,
+              ...(appliedIdea ? { video_keyword: appliedIdea.idea.keyword } : {}),
+            }),
+          }).then((r) => r.json());
+          if (gr.error) throw new Error(gr.error);
+          if (gr.block) {
+            groundingBlock = gr.block;
+            groundingSources = gr.sources ?? [];
+          }
+        } catch (err) {
+          console.error("[grounding] variant run fell back to per-call research:", err);
+        }
+      }
       const scriptResults = await Promise.allSettled(
         VARIANT_HINTS.map((v) =>
           fetch("/api/mpt/script", {
@@ -826,7 +912,13 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
               video_language: language,
               paragraph_number: paragraphNumber,
               video_script_prompt: composedUserPrompt,
-              ...(groundContext ? { ground_context: true } : {}),
+              // Pre-fetched grounding wins; the boolean is the fallback when
+              // the shared fetch failed (each call re-researches itself).
+              ...(groundingBlock
+                ? { grounding_block: groundingBlock, grounding_sources: groundingSources }
+                : groundContext
+                  ? { ground_context: true }
+                  : {}),
               mode: scriptMode,
               voice_rate: voiceRate,
               variant_hint: v.id,
@@ -839,6 +931,7 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
             return j as {
               script: string;
               issues: string[];
+              terms?: string[];
               prompt_chars?: number;
               context_hint_chars?: number;
               dropped_blocks?: string[];
@@ -848,13 +941,17 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
         ),
       );
       // Terms per successful variant, also in parallel (beat-aligned, one per
-      // paragraph — the same judgment data the single path shows). The
-      // applied idea's keyword anchors the search, same as the single path.
+      // paragraph — the same judgment data the single path shows). The applied
+      // idea's keyword anchors the search, same as the single path. Fused
+      // script responses already carry their terms — those skip the extra
+      // call entirely.
       const termResults = await Promise.allSettled(
         scriptResults.map((sr) =>
           sr.status !== "fulfilled"
             ? Promise.reject(sr.reason)
-            : fetch("/api/mpt/terms", {
+            : (sr.value.terms?.length ?? 0) > 0
+              ? Promise.resolve(sr.value.terms as string[])
+              : fetch("/api/mpt/terms", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
@@ -927,6 +1024,12 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
     setActiveVariant("custom");
     setScriptStatus("ready");
     setTermsStatus(v.terms.length ? "ready" : "none");
+    // The promoted variant's terms are new to the co-pilot — its footage
+    // verdict must be re-probed, the old one is stale.
+    if (v.terms.length) void runProbe(v.terms);
+    // Per-variant titles are not carried through promotion — no stale title
+    // display from a script that is no longer on screen.
+    setTitles([]);
     // The promoted variant carries the run's provenance — staleness checks
     // treat it exactly like a single-path generation (same inputs).
     setCopilotProvenance(
@@ -1685,6 +1788,50 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
             <p className="mt-2 text-[11px] text-warn">
               {terms.length} terms but {countParagraphs(script)} script beats — beat-aligned matching
               works best with exactly one term per paragraph.
+            </p>
+          )}
+          {/* Fused-generation title candidates — linted against THIS script at
+              generation time (title↔hook consistency moved from post-render
+              to script time). Copy-paste ready for the upload. */}
+          {titles.length > 0 && script.trim() && (
+            <div className="mt-2 rounded-lg border border-border bg-surface2 p-3">
+              <div className="text-[10px] uppercase tracking-wide text-muted">
+                Suggested titles — checked against this script
+              </div>
+              {titles.map((t, i) => (
+                <div key={i} className="mt-1.5">
+                  <div className="flex items-start gap-2">
+                    <div className="flex-1 text-[12px] leading-relaxed">{t.text}</div>
+                    <button
+                      onClick={() => navigator.clipboard.writeText(t.text)}
+                      className="shrink-0 text-[11px] text-muted transition-colors hover:text-text"
+                    >
+                      copy
+                    </button>
+                  </div>
+                  {t.warnings.map((w, j) => (
+                    <div key={j} className="text-[11px] text-warn">• {w}</div>
+                  ))}
+                </div>
+              ))}
+            </div>
+          )}
+          {/* Footage probe verdict for the current terms — catches
+              keyed-but-empty terms before any voiceover/render spend. */}
+          {probeStatus === "loading" && (
+            <p className="mt-1 text-[11px] text-muted">checking footage availability…</p>
+          )}
+          {probeError && (
+            <p className="mt-1 text-[11px] text-warn">footage check failed: {probeError}</p>
+          )}
+          {footageProbe && probeStatus === "idle" && !probeError && (
+            <p className={`mt-1 text-[11px] ${footageProbe.empty_terms.length > 0 ? "text-warn" : "text-ok"}`}>
+              footage check ({footageProbe.source_label}):{" "}
+              {footageProbe.results.filter((r) => r.state === "ok").length}/{footageProbe.results.length} terms have
+              vertical clips
+              {footageProbe.empty_terms.length > 0
+                ? ` — empty: ${footageProbe.empty_terms.join(", ")} (broaden or replace before rendering)`
+                : ""}
             </p>
           )}
           {confirmReplaceTerms && termsEdited && (

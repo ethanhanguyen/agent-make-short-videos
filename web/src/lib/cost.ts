@@ -121,7 +121,7 @@ export function formatCost(usd: number): string {
 
 /** Ledger record types (web/data/ledger.jsonl). */
 export type LedgerRecord =
-  | { ts: number; kind: "llm"; measured: true; model: string; input_tokens: number; output_tokens: number; cost: number }
+  | { ts: number; kind: "llm"; measured: boolean; model: string; input_tokens: number; output_tokens: number; cost: number; estimated?: boolean }
   | { ts: number; kind: "serper"; measured: true; queries: number; cost: number }
   | { ts: number; kind: "task"; measured: false; task_id: string; subject: string; source: string; clips: number; cost: number };
 

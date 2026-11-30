@@ -68,10 +68,30 @@ beforeEach(() => {
       return json({ subjects: ["Enhanced variant one"], terms: ["city timelapse"], hook: "A hook" });
     }
     if (url.includes("/api/mpt/script")) {
-      return json(scriptResponse());
+      return json(scriptResponseOverride ?? scriptResponse());
     }
     if (url.includes("/api/mpt/terms")) {
       return json({ terms: ["city timelapse", "neon signs"] });
+    }
+    if (url.includes("/api/mpt/probe-terms")) {
+      if (probeResponseOverride) return json(probeResponseOverride);
+      return json({
+        source: "pixabay",
+        source_label: "Pixabay",
+        aspect: "9:16",
+        results: [
+          { term: "city timelapse", state: "ok", clips: 12 },
+          { term: "neon signs", state: "empty", clips: 0 },
+        ],
+        empty_terms: ["neon signs"],
+      });
+    }
+    if (url.includes("/api/mpt/grounding")) {
+      return json({
+        grounded: true,
+        block: "grounding-block",
+        sources: [{ title: "t", link: "https://example.com" }],
+      });
     }
     if (url.includes("/api/mpt/generate")) {
       return json({ data: { task_id: "t9" }, est_display: "$0.00" });
@@ -90,6 +110,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  scriptResponseOverride = null;
+  probeResponseOverride = null;
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -276,6 +298,9 @@ describe("CreatePage topic context", () => {
 function scriptResponse() {
   return {
     script: "Hook line.\n\nSetup line.",
+    // Fused-generation fields (empty = the engine fallback path ran).
+    terms: [] as string[],
+    titles: [] as { text: string; warnings: string[] }[],
     issues: [],
     mode: "narrative",
     variant: null,
@@ -290,6 +315,11 @@ function scriptResponse() {
     hard_clamped: false,
   };
 }
+
+/** Per-test override for the script response (fused-path tests). */
+let scriptResponseOverride: Record<string, unknown> | null = null;
+/** Per-test override for the probe-terms response. */
+let probeResponseOverride: Record<string, unknown> | null = null;
 
 describe("CreatePage freshness + step confirms", () => {
   it("F1: generating a script shows the prompt audit and no staleness", async () => {
@@ -564,3 +594,51 @@ function scriptBoxValue(): string {
   return (screen.getByPlaceholderText(/Empty = engine writes the script/) as HTMLTextAreaElement)
     .value;
 }
+
+// ── Fused generation wiring in the co-pilot ─────────────────────────────────
+
+describe("CreatePage fused generation", () => {
+  it("a fused script response populates terms + titles WITHOUT a terms-route call, and probes the terms", async () => {
+    seedDiscoverResults(idea());
+    scriptResponseOverride = {
+      ...scriptResponse(),
+      terms: ["ocean liner night", "ship engine room"],
+      titles: [
+        { text: "How the Titanic Sank in 1912", warnings: [] },
+        { text: "The 1943 raid that changed everything", warnings: ["Title promises “1943” but the script never says it"] },
+      ],
+    };
+    await applyFirstIdea();
+    fireEvent.click(screen.getByRole("button", { name: /Script co-pilot/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Generate script/ }));
+    // Terms land straight from the fused response — the separate terms route
+    // is only the fallback now.
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.filter(([u]) => String(u).includes("/api/mpt/terms")),
+      ).toHaveLength(0),
+    );
+    // Title candidates render with their per-title lint verdicts.
+    expect(screen.getByText("How the Titanic Sank in 1912")).toBeInTheDocument();
+    expect(screen.getByText(/The 1943 raid/)).toBeInTheDocument();
+    expect(screen.getByText(/Title promises “1943”/)).toBeInTheDocument();
+    // The footage probe ran with the fused terms and its verdict renders.
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(([u]) => String(u).includes("/api/mpt/probe-terms")),
+      ).toBe(true),
+    );
+    await waitFor(() => screen.getByText(/footage check \(Pixabay\): 1\/2 terms have vertical clips/));
+    expect(screen.getByText(/empty: neon signs/)).toBeInTheDocument();
+  });
+
+  it("a probe failure is surfaced, never rendered as a clean verdict", async () => {
+    seedDiscoverResults(idea());
+    probeResponseOverride = { error: "No stock-footage API key is configured." };
+    await applyFirstIdea();
+    fireEvent.click(screen.getByRole("button", { name: /Script co-pilot/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Generate script/ }));
+    await waitFor(() => screen.getByText(/footage check failed: No stock-footage API key/));
+    expect(screen.queryByText(/footage check \(/)).toBeNull();
+  });
+});

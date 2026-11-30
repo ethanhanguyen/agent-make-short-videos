@@ -143,3 +143,61 @@ export function checkChannelSimilarity(
   findings.sort((a, b) => b.overlapPct - a.overlapPct);
   return { findings: findings.slice(0, 5), hookRepeat, maxOverlap: maxFound };
 }
+
+// ── Visual repetition (footage terms) ───────────────────────────────────────
+
+export interface PriorTerms {
+  task_id: string;
+  subject: string;
+  terms: string[];
+}
+
+export interface TermRepeatResult {
+  /** % of the submitted terms that already appear in the window's terms. */
+  pct: number;
+  /** The submitted terms seen in the window (the fix list). */
+  repeats: string[];
+  /** Tasks the repeats came from (deduped, capped at 5). */
+  sources: { task_id: string; subject: string }[];
+}
+
+/**
+ * Visual half of the template-farm tell: the same footage terms reused across
+ * the recent window means the same b-roll look on every video — something the
+ * script-shingle check structurally cannot see. Normalized whole-term
+ * containment ("city skyline" matches "city skyline timelapse" as a prefix of
+ * the same normalized term? no — only full-term equality after normalization;
+ * near-misses are the LLM's job, this gate measures literal reuse).
+ * Warn-only upstream; never blocks.
+ */
+export function checkTermRepeat(
+  terms: string[],
+  prior: PriorTerms[],
+): TermRepeatResult {
+  const clean = (t: string) => normalize(t).trim();
+  const submitted = [...new Set(terms.map(clean).filter(Boolean))];
+  if (submitted.length === 0 || prior.length === 0) {
+    return { pct: 0, repeats: [], sources: [] };
+  }
+  const seen = new Map<string, { task_id: string; subject: string }>();
+  for (const p of prior) {
+    for (const t of p.terms ?? []) {
+      const key = clean(t);
+      if (key && !seen.has(key)) seen.set(key, { task_id: p.task_id, subject: p.subject });
+    }
+  }
+  const repeats: string[] = [];
+  const sources = new Map<string, { task_id: string; subject: string }>();
+  for (const t of submitted) {
+    const hit = seen.get(t);
+    if (hit) {
+      repeats.push(t);
+      sources.set(hit.task_id, hit);
+    }
+  }
+  return {
+    pct: Math.round((repeats.length / submitted.length) * 100),
+    repeats,
+    sources: [...sources.values()].slice(0, 5),
+  };
+}

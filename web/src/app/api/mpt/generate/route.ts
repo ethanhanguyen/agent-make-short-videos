@@ -14,14 +14,14 @@ import { probeIdeas, type ProbeAspect, type ProbeSource } from "@/lib/footage";
 import {
   SOURCE_LABELS,
   ENGINE_RESTART_NOTE,
-  FOOTAGE_PROBE_MAX_TERMS,
+  FOOTAGE_PROBE_TERMS_CAP,
   STOCK_SOURCES,
   DEFAULT_VIDEO_SOURCE,
 } from "@/lib/constants";
 import { recordTask, readTaskIndex } from "@/lib/tasksIndex";
 import { lintFabricatedPersona, scanScriptSafety } from "@/lib/scriptSafety";
 import { checkPersonaAdherence, parsePersona } from "@/lib/persona";
-import { checkChannelSimilarity } from "@/lib/channelSimilarity";
+import { checkChannelSimilarity, checkTermRepeat } from "@/lib/channelSimilarity";
 import { readWebUiSettings, safetySettingsFrom } from "@/lib/config";
 import { composePromptBlocks } from "@/lib/scriptPrompts";
 import { logActivity } from "@/lib/activity";
@@ -255,7 +255,10 @@ export async function POST(req: NextRequest) {
         ? body.video_terms.map(String)
         : String(body.video_terms).split(",")
       ).map((t) => t.trim()).filter(Boolean);
-      const probeTerms = rawTerms.slice(0, FOOTAGE_PROBE_MAX_TERMS);
+      // Every submitted term is probed — the old 3-term cap left terms 4..N
+      // silently unprobed, so a keyed-but-empty term could still reach the
+      // materials stage. Cap = the UI's own terms ceiling (free API calls).
+      const probeTerms = rawTerms.slice(0, FOOTAGE_PROBE_TERMS_CAP);
       if (apiKey && probeTerms.length > 0) {
         const { probes, failures } = await probeIdeas(
           probeTerms,
@@ -311,6 +314,14 @@ export async function POST(req: NextRequest) {
     // opt-in). Every result is returned to the client — visible, never
     // silent — and logged.
     const sourceTaskId = String(body.source_task_id ?? "");
+    interface VisualRepeatInfo {
+      pct: number;
+      threshold: number;
+      repeats: string[];
+      sources: { task_id: string; subject: string }[];
+      warned: boolean;
+    }
+    let visualRepeat: VisualRepeatInfo | null = null;
     let preflight: {
       similarity: {
         mode: "warn" | "block";
@@ -319,6 +330,7 @@ export async function POST(req: NextRequest) {
         maxOverlap: number;
         disabled?: boolean;
       };
+      visualRepeat?: VisualRepeatInfo;
       persona: { rule: string; message: string }[];
       checklist: string[];
     } | null = null;
@@ -341,9 +353,11 @@ export async function POST(req: NextRequest) {
       };
       if (!simCfg.enabled) sim.disabled = true;
       if (simCfg.enabled) {
-        const window = Object.values(await readTaskIndex())
-          .filter((e) => e.script?.trim() && e.task_id !== sourceTaskId)
-          .sort((a, b) => b.ts - a.ts)
+        const entries = Object.values(await readTaskIndex())
+          .filter((e) => e.task_id !== sourceTaskId)
+          .sort((a, b) => b.ts - a.ts);
+        const window = entries
+          .filter((e) => e.script?.trim())
           .slice(0, simCfg.windowSize)
           .map((e) => ({ task_id: e.task_id, subject: e.subject, script: e.script ?? "" }));
         const r = checkChannelSimilarity(params.video_script, window, {
@@ -357,6 +371,27 @@ export async function POST(req: NextRequest) {
             : null,
           maxOverlap: r.maxOverlap,
         };
+        // Visual repetition: footage terms reuse across the same window —
+        // the same-b-roll-look tell the script shingles cannot see.
+        // Warn-only, in the preflight payload + the log; never blocks.
+        const submittedTerms = (Array.isArray(params.video_terms)
+          ? (params.video_terms as string[])
+          : String(params.video_terms ?? "").split(",")
+        ).map((t) => t.trim()).filter(Boolean);
+        if (submittedTerms.length > 0) {
+          const termWindow = entries
+            .filter((e) => (e.terms?.length ?? 0) > 0)
+            .slice(0, simCfg.windowSize)
+            .map((e) => ({ task_id: e.task_id, subject: e.subject, terms: e.terms ?? [] }));
+          const tr = checkTermRepeat(submittedTerms, termWindow);
+          visualRepeat = {
+            pct: tr.pct,
+            threshold: safetyCfg.visualRepeatPct,
+            repeats: tr.repeats,
+            sources: tr.sources,
+            warned: tr.pct > safetyCfg.visualRepeatPct,
+          };
+        }
         if (simCfg.mode === "block" && (r.findings.length > 0 || r.hookRepeat)) {
           const target = r.findings[0];
           const message = target
@@ -375,6 +410,7 @@ export async function POST(req: NextRequest) {
       }
       preflight = {
         similarity: sim,
+        ...(visualRepeat ? { visualRepeat } : {}),
         persona: personaFindings,
         checklist: [
           "Voice is AI narration — tick “Altered or synthetic content” when uploading.",
@@ -395,6 +431,14 @@ export async function POST(req: NextRequest) {
           hook_repeat: Boolean(sim.hookRepeat),
           persona_findings: personaFindings.length,
           similarity_mode: simCfg.enabled ? simCfg.mode : "off",
+          // Visual-repetition trail (null = no terms submitted / window off).
+          ...(visualRepeat
+            ? {
+                visual_repeat_pct: visualRepeat.pct,
+                visual_repeat_warned: visualRepeat.warned,
+                visual_repeats: visualRepeat.repeats.join(" | ").slice(0, 200),
+              }
+            : {}),
         },
       });
     }

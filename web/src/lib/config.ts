@@ -14,8 +14,12 @@ import { ENGINE_DIR } from "./mpt";
 import { OFOX_MODEL_PRESETS } from "./ofox";
 import {
   DEFAULT_MAX_OVERLAP_PCT,
+  DEFAULT_VISUAL_REPEAT_PCT,
   DEFAULT_WINDOW_SIZE,
   DEFAULT_VIDEO_SOURCE,
+  SCRIPT_FUSION_DEFAULT,
+  SOCIAL_PLATFORMS,
+  SOCIAL_PLATFORM_DEFAULT,
   SOURCE_LABELS,
   STOCK_SOURCE_PREFERENCE,
 } from "./constants";
@@ -229,6 +233,10 @@ export interface SafetySettings {
   /** Auto-enable research grounding when the topic classifier flags a risky
    *  domain (health/crime/money/danger/conflict). */
   grounding_auto_risky: boolean;
+  /** Channel visual-repetition threshold (footage terms). Warn-only — the
+   *  visual half of the template-farm tell, surfaced in the submit preflight.
+   *  Window size is shared with `similarity.windowSize`. */
+  visualRepeatPct: number;
 }
 
 /** Merge user overrides over defaults — tolerant of partial/partially-old
@@ -251,7 +259,27 @@ export function safetySettingsFrom(raw: unknown): SafetySettings {
         : DEFAULT_WINDOW_SIZE,
     },
     grounding_auto_risky: o.grounding_auto_risky !== false,
+    visualRepeatPct: Number.isFinite(Number(o.visualRepeatPct))
+      ? Math.min(Math.max(Math.round(Number(o.visualRepeatPct)), 0), 100)
+      : DEFAULT_VISUAL_REPEAT_PCT,
   };
+}
+
+/** Social-metadata platform default. The request can still override per call;
+ *  this is what the TaskCard's on-demand generation uses when it doesn't. */
+export function socialPlatformFrom(raw: unknown): string {
+  const o = (raw ?? {}) as Record<string, unknown>;
+  const p = String(o.social_platform ?? "");
+  return (SOCIAL_PLATFORMS as readonly string[]).includes(p) ? p : SOCIAL_PLATFORM_DEFAULT;
+}
+
+/** Fused script generation toggle: default on (SCRIPT_FUSION_DEFAULT), a
+ *  `script_fusion: false` in webui.json opts back into the engine's
+ *  two-call path. */
+export function scriptFusionEnabled(raw: unknown): boolean {
+  const o = (raw ?? {}) as Record<string, unknown>;
+  if (o.script_fusion === undefined) return SCRIPT_FUSION_DEFAULT;
+  return o.script_fusion !== false;
 }
 
 /** webui.json: settings only our routes consume (MPT ignores this file). */
@@ -262,6 +290,10 @@ export interface WebUiSettings {
   persona?: unknown;
   /** Monetization-safety knobs (similarity preflight, auto-grounding). */
   safety?: unknown;
+  /** Default platform for social metadata (TaskCard on-demand generation). */
+  social_platform?: string;
+  /** Fused script+terms+titles generation toggle (default on). */
+  script_fusion?: boolean;
 }
 
 export async function readWebUiSettings(): Promise<WebUiSettings> {

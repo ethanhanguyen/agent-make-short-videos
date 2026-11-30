@@ -11,6 +11,10 @@ vi.mock("@/lib/mpt", () => ({
   },
 }));
 vi.mock("@/lib/activity", () => ({ logActivity: vi.fn() }));
+vi.mock("@/lib/costServer", () => ({
+  readPricing: vi.fn().mockResolvedValue({ llm_per_1m_tokens: { default: { input: 0, output: 0 } } }),
+  record: vi.fn().mockResolvedValue(undefined),
+}));
 
 import { POST } from "./route";
 import type { NextRequest } from "next/server";

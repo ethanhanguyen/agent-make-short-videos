@@ -3,6 +3,8 @@ import { mpt } from "@/lib/mpt";
 import { MAX_TERMS_UI, TERMS_AMOUNT_DEFAULT, TERMS_AMOUNT_MATCH_SCRIPT } from "@/lib/constants";
 import { countParagraphs } from "@/lib/scriptCheck";
 import { logActivity } from "@/lib/activity";
+import { readPricing, record } from "@/lib/costServer";
+import { ESTIMATED_CHARS_PER_TOKEN } from "@/lib/constants";
 
 export const dynamic = "force-dynamic";
 
@@ -41,6 +43,27 @@ export async function POST(req: NextRequest) {
       match_materials_to_script: perParagraph ? true : match,
     });
     const terms = r.data?.video_terms ?? r.data?.response ?? [];
+    // Engine LLM endpoints return no token usage — record an estimated cost
+    // so the (now fallback-only) terms spend stays visible in the ledger.
+    try {
+      const pricing = await readPricing();
+      const p = pricing.llm_per_1m_tokens.default;
+      const input_tokens = Math.ceil((script.length + subject.length) / ESTIMATED_CHARS_PER_TOKEN);
+      const outLen = JSON.stringify(terms).length;
+      const output_tokens = Math.ceil(outLen / ESTIMATED_CHARS_PER_TOKEN);
+      await record({
+        ts: Date.now(),
+        kind: "llm",
+        measured: false,
+        estimated: true,
+        model: "default",
+        input_tokens,
+        output_tokens,
+        cost: Math.round(((input_tokens / 1e6) * p.input + (output_tokens / 1e6) * p.output) * 1e6) / 1e6,
+      });
+    } catch {
+      /* cost tracking must never break the flow */
+    }
     await logActivity({
       kind: "terms",
       input: subject.slice(0, 120),

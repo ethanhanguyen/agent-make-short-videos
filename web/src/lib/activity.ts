@@ -19,6 +19,7 @@ export interface ActivityEntry {
     | "terms"
     | "generate"
     | "research"
+    | "social"
     | "preview"
     | "engine"
     /** Client-side create-flow events (step confirms, staleness accepts,

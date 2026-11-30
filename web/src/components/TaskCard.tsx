@@ -63,6 +63,9 @@ export function TaskCard({
   const [activeVideo, setActiveVideo] = useState(0);
   const [social, setSocial] = useState<Record<string, string | string[]> | null>(null);
   const [socialLoading, setSocialLoading] = useState(false);
+  /** Social-generation failure — surfaced, never silent (the route's errors
+   *  previously left the button doing nothing on a broken engine call). */
+  const [socialError, setSocialError] = useState<string | null>(null);
   /** Title↔hook consistency warnings from the social route (deceptive-
    *  practices guard). Empty until metadata is generated. */
   const [socialWarnings, setSocialWarnings] = useState<string[]>([]);
@@ -70,6 +73,7 @@ export function TaskCard({
   const loadSocial = async () => {
     if (!task?.script) return;
     setSocialLoading(true);
+    setSocialError(null);
     try {
       const r = await fetch("/api/mpt/social", {
         method: "POST",
@@ -80,7 +84,11 @@ export function TaskCard({
       if (json?.data) {
         setSocial(json.data);
         setSocialWarnings(json.warnings ?? []);
+      } else {
+        setSocialError(json?.error ?? `metadata request failed (${r.status})`);
       }
+    } catch (err) {
+      setSocialError(err instanceof Error ? err.message : "network error");
     } finally {
       setSocialLoading(false);
     }
@@ -312,6 +320,14 @@ export function TaskCard({
             >
               {socialLoading ? "Generating…" : "✦ Generate title & hashtags"}
             </button>
+          )}
+          {socialError && !social && (
+            <p className="mt-1 text-[11px] text-warn">
+              title generation failed: {socialError}{" "}
+              <button onClick={loadSocial} className="underline">
+                retry
+              </button>
+            </p>
           )}
           {social && (
             <div className="fade-up mt-3 space-y-2 rounded-lg border border-border bg-surface2 p-3">

@@ -20,23 +20,42 @@ vi.mock("@/lib/serper", () => ({
 vi.mock("@/lib/config", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/config")>()),
   readWebUiSettings: vi.fn().mockResolvedValue({ serper_api_key: "k", persona: "" }),
+  // Fusion off in these tests: no LLM endpoint → the fused path degrades to
+  // the engine script path (the exact pre-fusion behavior these tests pin).
+  resolveLlmEndpoint: vi.fn().mockResolvedValue(null),
+}));
+vi.mock("@/lib/costServer", () => ({
+  readPricing: vi.fn().mockResolvedValue({
+    llm_per_1m_tokens: { default: { input: 0, output: 0 } },
+  }),
+  record: vi.fn().mockResolvedValue(undefined),
 }));
 vi.mock("@/lib/audit", () => ({
   auditScript: vi.fn().mockResolvedValue({ verdict: "ok", findings: [] }),
 }));
 vi.mock("@/lib/activity", () => ({ logActivity: vi.fn() }));
+vi.mock("@/lib/llm", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/llm")>()),
+  chat: vi.fn().mockResolvedValue(""),
+}));
 
 import { POST } from "./route";
 import type { NextRequest } from "next/server";
 import { mpt } from "@/lib/mpt";
 import { logActivity } from "@/lib/activity";
 import { auditScript } from "@/lib/audit";
-import { readWebUiSettings } from "@/lib/config";
+import { readWebUiSettings, resolveLlmEndpoint } from "@/lib/config";
+import { chat } from "@/lib/llm";
+import { record } from "@/lib/costServer";
+import { researchContext } from "@/lib/serper";
 import { ENGINE_MAX_SCRIPT_PROMPT_CHARS } from "@/lib/constants";
 
 const generateScript = vi.mocked(mpt.generateScript);
 const log = vi.mocked(logActivity);
 const audit = vi.mocked(auditScript);
+const chatMock = vi.mocked(chat);
+const endpointMock = vi.mocked(resolveLlmEndpoint);
+const researchMock = vi.mocked(researchContext);
 
 function req(body: Record<string, unknown>) {
   return new Request("http://x/api/mpt/script", {
@@ -49,6 +68,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   generateScript.mockResolvedValue({ data: { video_script: "A.\n\nB." } });
   audit.mockResolvedValue({ verdict: "ok", findings: [] });
+  endpointMock.mockResolvedValue(null); // fusion off by default in these tests
 });
 
 describe("script route prompt budget", () => {
@@ -287,5 +307,106 @@ describe("script route auto-grounding + persona adherence", () => {
     const rules = json.safety.style.map((f: { rule: string }) => f.rule);
     expect(rules).not.toContain("persona-take-missing");
     expect(rules).not.toContain("persona-signature-missing");
+  });
+});
+
+// ── Fused generation (script + terms + titles in one call) ──────────────────
+
+const FUSED_REPLY = JSON.stringify({
+  beats: [
+    {
+      text: "In 1912 the Titanic hit an iceberg at full speed and the unthinkable began.",
+      term: "ocean liner night",
+    },
+  ],
+  titles: ["How the Titanic Sank in 1912", "The 1943 raid that changed everything"],
+});
+
+describe("script route fused generation", () => {
+  it("fused path: one chat call returns script + terms + linted titles; the engine call never runs", async () => {
+    endpointMock.mockResolvedValue({ baseUrl: "https://api.test/v1", apiKey: "k", model: "m1" });
+    chatMock.mockResolvedValue(FUSED_REPLY);
+    const res = await POST(req({
+      video_subject: "t",
+      video_script_prompt: "p",
+      ground_context: true,
+    }));
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    // Beats joined into the pipeline's paragraph shape.
+    expect(json.script).toContain("1912 the Titanic hit an iceberg");
+    expect(json.terms).toEqual(["ocean liner night"]);
+    // Titles ride the response, linted against the shipped script: the 1912
+    // title's number appears in the script (no warning); the 1943 title
+    // promises a number the script never says (warning).
+    expect(json.titles[0].warnings).toEqual([]);
+    expect(json.titles[1].warnings.length).toBeGreaterThan(0);
+    expect(json.titles[1].warnings[0]).toContain("1943");
+    expect(generateScript).not.toHaveBeenCalled();
+    const meta = log.mock.calls[0][0].meta as Record<string, unknown>;
+    expect(meta.fused).toBe(true);
+    expect(meta.via).toBe("fused");
+  });
+
+  it("unusable fused reply degrades to the engine path with the reason logged", async () => {
+    endpointMock.mockResolvedValue({ baseUrl: "https://api.test/v1", apiKey: "k", model: "m1" });
+    chatMock.mockResolvedValue("Once upon a time there was no JSON here.");
+    const res = await POST(req({ video_subject: "t", video_script_prompt: "p" }));
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.script).toBe("A.\n\n[pause: 0.6s]\n\nB.");
+    expect(json.terms).toEqual([]); // engine fallback → terms come from the terms route
+    expect(json.titles).toEqual([]);
+    const meta = log.mock.calls[0][0].meta as Record<string, unknown>;
+    expect(meta.via).toBe("engine");
+    expect(meta.fusion_fallback).toBe("no_beats_array");
+  });
+
+  it("no LLM endpoint configured → fusion skipped (named in the log), engine path runs", async () => {
+    // beforeEach leaves resolveLlmEndpoint → null.
+    const res = await POST(req({ video_subject: "t", video_script_prompt: "p" }));
+    expect(res.status).toBe(200);
+    expect(chatMock).not.toHaveBeenCalled();
+    const meta = log.mock.calls[0][0].meta as Record<string, unknown>;
+    expect(meta.fused).toBe(false);
+    expect(meta.fusion_skipped).toBe("llm_not_configured");
+  });
+
+  it("records an ESTIMATED ledger entry for the unmeasured engine-path LLM call", async () => {
+    const res = await POST(req({ video_subject: "t", video_script_prompt: "p" }));
+    expect(res.status).toBe(200);
+    expect(record).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "llm", measured: false, estimated: true, model: "default" }),
+    );
+  });
+
+  it("client-provided grounding_block skips the route's own research (variant-run dedup)", async () => {
+    const res = await POST(req({
+      video_subject: "t",
+      video_script_prompt: "p",
+      grounding_block: "pre-fetched evidence block",
+      grounding_sources: [{ title: "Source", link: "https://example.com" }],
+    }));
+    expect(res.status).toBe(200);
+    expect(researchMock).not.toHaveBeenCalled();
+    const json = await res.json();
+    expect(json.grounded).toBe(true);
+    expect(json.sources).toEqual([{ title: "Source", link: "https://example.com" }]);
+    const meta = log.mock.calls[0][0].meta as Record<string, unknown>;
+    expect(meta.grounding_source).toBe("client");
+  });
+
+  it("a failed revise round is LOGGED (revise_error), never silently swallowed", async () => {
+    generateScript.mockResolvedValueOnce({ data: { video_script: "A.\n\nB." } });
+    generateScript.mockRejectedValueOnce(new Error("engine exploded mid-revise"));
+    audit.mockResolvedValue({
+      verdict: "warn",
+      findings: [{ category: "fabricated", note: "invented a 30-day experiment" }],
+    });
+    const res = await POST(req({ video_subject: "t", video_script_prompt: "p" }));
+    expect(res.status).toBe(200);
+    const meta = log.mock.calls[0][0].meta as Record<string, unknown>;
+    expect(String(meta.revise_error)).toContain("engine exploded");
+    expect(meta.revised).toBeUndefined(); // winner ships unchanged
   });
 });

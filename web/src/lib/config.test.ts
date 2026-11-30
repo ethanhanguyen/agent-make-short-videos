@@ -3,10 +3,16 @@ import {
   effectiveVideoSource,
   resolveDefaultSource,
   safetySettingsFrom,
+  scriptFusionEnabled,
+  socialPlatformFrom,
   sourceKeyStatusFrom,
   videoSourceBadgeFrom,
   type EngineConfigView,
 } from "./config";
+import {
+  DEFAULT_VISUAL_REPEAT_PCT,
+  SCRIPT_FUSION_DEFAULT,
+} from "./constants";
 
 const cfg = (over: Partial<Record<"pexels_api_keys" | "pixabay_api_keys" | "coverr_api_keys" | "ofox_api_key", string>> = {}) => ({
   pexels_api_keys: "",
@@ -182,5 +188,35 @@ describe("safetySettingsFrom", () => {
     expect(s.similarity.enabled).toBe(true);
     expect(s.similarity.mode).toBe("warn");
     expect(s.grounding_auto_risky).toBe(true);
+  });
+
+  it("defaults the visual-repeat threshold and clamps overrides to 0–100", () => {
+    expect(safetySettingsFrom({}).visualRepeatPct).toBe(DEFAULT_VISUAL_REPEAT_PCT);
+    expect(safetySettingsFrom({ visualRepeatPct: 250 }).visualRepeatPct).toBe(100);
+    expect(safetySettingsFrom({ visualRepeatPct: -5 }).visualRepeatPct).toBe(0);
+    expect(safetySettingsFrom({ visualRepeatPct: "oops" }).visualRepeatPct).toBe(DEFAULT_VISUAL_REPEAT_PCT);
+  });
+});
+
+describe("socialPlatformFrom", () => {
+  it("defaults to tiktok when unset or invalid", () => {
+    expect(socialPlatformFrom({})).toBe("tiktok");
+    expect(socialPlatformFrom({ social_platform: "myspace" })).toBe("tiktok");
+    expect(socialPlatformFrom(undefined)).toBe("tiktok");
+  });
+
+  it("returns a valid platform override", () => {
+    expect(socialPlatformFrom({ social_platform: "youtube_shorts" })).toBe("youtube_shorts");
+    expect(socialPlatformFrom({ social_platform: "instagram_reels" })).toBe("instagram_reels");
+  });
+});
+
+describe("scriptFusionEnabled", () => {
+  it("defaults ON; an explicit false opts out; garbage falls back to the default", () => {
+    expect(scriptFusionEnabled({})).toBe(true);
+    expect(scriptFusionEnabled(undefined)).toBe(true);
+    expect(scriptFusionEnabled({ script_fusion: false })).toBe(false);
+    expect(scriptFusionEnabled({ script_fusion: true })).toBe(true);
+    expect(scriptFusionEnabled({ script_fusion: "yes" })).toBe(SCRIPT_FUSION_DEFAULT);
   });
 });

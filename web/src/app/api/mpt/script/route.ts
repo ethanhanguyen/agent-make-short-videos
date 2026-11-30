@@ -2,7 +2,14 @@ import { NextRequest, NextResponse } from "next/server";
 import { mpt } from "@/lib/mpt";
 import { researchContext } from "@/lib/serper";
 import { logActivity } from "@/lib/activity";
-import { readWebUiSettings, safetySettingsFrom } from "@/lib/config";
+import {
+  readWebUiSettings,
+  resolveLlmEndpoint,
+  safetySettingsFrom,
+  scriptFusionEnabled,
+} from "@/lib/config";
+import { chat } from "@/lib/llm";
+import { readPricing, record } from "@/lib/costServer";
 import {
   BANNED_STYLE_RULE,
   HUMAN_DELIVERY_RULES,
@@ -21,10 +28,20 @@ import {
   checkRankingScript,
   insertParagraphPauses,
 } from "@/lib/scriptCheck";
-import { factLint, lintFabricatedPersona, scanScriptSafety } from "@/lib/scriptSafety";
+import { factLint, lintFabricatedPersona, lintTitleHook, scanScriptSafety } from "@/lib/scriptSafety";
 import { auditScript, type ScriptAudit } from "@/lib/audit";
 import { SCRIPT_SCORE_ACCEPT, scoreScriptCandidate, type ScriptScorecard } from "@/lib/scriptScore";
-import { GROUNDING_BLOCK_MAX_CHARS } from "@/lib/constants";
+import {
+  FUSED_OUTPUT_CONTRACT,
+  beatsOutsideWordBudget,
+  joinBeats,
+  parseFusedReply,
+} from "@/lib/scriptFusion";
+import {
+  ESTIMATED_CHARS_PER_TOKEN,
+  FUSION_LLM_MAX_TOKENS,
+  GROUNDING_BLOCK_MAX_CHARS,
+} from "@/lib/constants";
 
 export const dynamic = "force-dynamic";
 
@@ -36,8 +53,47 @@ const BEST_OF_N_CANDIDATES = 3;
 interface ScriptCandidate {
   variantId: string | null;
   script: string;
+  /** Beat-aligned footage terms (fused path only; engine fallback = []). */
+  terms: string[];
+  /** Title candidates (fused path only; linted against the final script). */
+  titles: string[];
+  /** Which path produced it — the activity log's fusion trail. */
+  via: "fused" | "engine";
+  /** Fused-only: beats far outside the 40–80-word contract (log signal). */
+  offBudget?: number;
+  /** Engine-fallback reason (fused active but the reply was unusable). */
+  fallbackReason?: string;
   scorecard: ScriptScorecard;
   composed: { prompt: string; droppedBlocks: string[]; hardClamped: boolean };
+}
+
+/** Estimated-cost record for engine-path LLM calls: the engine endpoints
+ *  return no token usage (app/controllers/v1/llm.py), so their spend would
+ *  otherwise be invisible in the ledger. chars→tokens at the configured
+ *  divisor; `estimated` marks it as an estimate, not a metered reading. */
+async function recordEstimatedLlm(
+  model: string,
+  promptChars: number,
+  completionChars: number,
+): Promise<void> {
+  const input_tokens = Math.ceil(promptChars / ESTIMATED_CHARS_PER_TOKEN);
+  const output_tokens = Math.ceil(completionChars / ESTIMATED_CHARS_PER_TOKEN);
+  const pricing = await readPricing();
+  const p = pricing.llm_per_1m_tokens[model] ?? pricing.llm_per_1m_tokens.default;
+  const cost =
+    (input_tokens / 1e6) * p.input + (output_tokens / 1e6) * p.output;
+  await record({
+    ts: Date.now(),
+    kind: "llm",
+    measured: false,
+    estimated: true,
+    model,
+    input_tokens,
+    output_tokens,
+    cost: Math.round(cost * 1e6) / 1e6,
+  }).catch(() => {
+    /* cost tracking must never break the flow */
+  });
 }
 
 export async function POST(req: NextRequest) {
@@ -90,7 +146,23 @@ export async function POST(req: NextRequest) {
     let grounded = false;
     let groundingBlock = "";
     let groundingSources: { title: string; link: string }[] = [];
-    if (groundContext) {
+    // Variant runs pass a pre-fetched grounding block (one Serper call for the
+    // whole run via /api/mpt/grounding) instead of re-researching per call.
+    // The block rides the same cap and the same factLint as a self-fetched one.
+    const clientBlock = String(body.grounding_block ?? "").trim();
+    if (clientBlock) {
+      grounded = true;
+      groundingBlock = clientBlock.slice(0, GROUNDING_BLOCK_MAX_CHARS);
+      groundingSources = Array.isArray(body.grounding_sources)
+        ? body.grounding_sources
+            .slice(0, 12)
+            .map((s: { title?: unknown; link?: unknown }) => ({
+              title: String(s?.title ?? ""),
+              link: String(s?.link ?? ""),
+            }))
+            .filter((s: { title: string; link: string }) => s.title || s.link)
+        : [];
+    } else if (groundContext) {
       const ctx = await researchContext(subject, extraQueries);
       if (ctx) {
         grounded = true;
@@ -163,12 +235,79 @@ export async function POST(req: NextRequest) {
         variant: hint,
       });
 
-    // Generation loop: N parallel candidates scored by the deterministic
-    // scorecard, best ships; below the accept threshold, ONE revise round
-    // conditioned on the named failures (score-then-revise beats
-    // score-then-reroll: the revision is diagnosed, not re-rolled; more
-    // rounds drift into LLM-judging-itself). Default stays a single
-    // candidate — cost-neutral until the client opts in.
+    // Fused generation: ONE chat() call returns beats + terms + titles.
+    // Contracted modes only (narrative/ranking) — explainer's system prompt is
+    // the engine's own default, which we do not reproduce here (drift risk),
+    // so explainer always takes the engine path. Any parse/validation failure
+    // degrades to exactly the pre-fusion engine path, with the reason logged.
+    const fusionOn = scriptFusionEnabled(settings.script_fusion) && Boolean(systemPrompt);
+    const fusionEndpoint = fusionOn ? await resolveLlmEndpoint() : null;
+    const fusionActive = fusionOn && fusionEndpoint !== null;
+    const fusionFallbackReason = fusionOn && !fusionEndpoint ? "llm_not_configured" : "";
+
+    const engineScript = async (composedPrompt: string) => {
+      const r = await mpt.generateScript({
+        video_subject: subject.slice(0, 500),
+        video_language: body.video_language ?? "",
+        paragraph_number: requestedParagraphs,
+        video_script_prompt: composedPrompt,
+        ...(systemPrompt ? { custom_system_prompt: systemPrompt } : {}),
+      });
+      let script = r.data?.video_script ?? r.data?.response ?? "";
+      // Deterministic breath pauses: the engine's format_response strips
+      // ALL bracketed text from generated scripts (llm.py:979), so any tag
+      // the LLM wrote is already gone by now — insert them here instead.
+      script = insertParagraphPauses(script);
+      // Engine LLM endpoints return no usage — record an estimated cost so
+      // script spend is never invisible in the ledger.
+      await recordEstimatedLlm("default", composedPrompt.length, script.length);
+      return { script, terms: [] as string[], titles: [] as string[], via: "engine" as const };
+    };
+
+    const generateCandidateScript = async (
+      composedPrompt: string,
+    ): Promise<{
+      script: string;
+      terms: string[];
+      titles: string[];
+      via: "fused" | "engine";
+      /** Fused-only: beats far outside the 40–80-word contract (log signal). */
+      offBudget?: number;
+      fallbackReason?: string;
+    }> => {
+      if (fusionActive) {
+        let fusedError: string | null = null;
+        try {
+          const out = await chat(
+            [
+              { role: "system", content: `${systemPrompt}${FUSED_OUTPUT_CONTRACT}` },
+              { role: "user", content: composedPrompt },
+            ],
+            { maxTokens: FUSION_LLM_MAX_TOKENS },
+          );
+          const parsed = parseFusedReply(out, requestedParagraphs);
+          if (parsed.ok) {
+            const script = insertParagraphPauses(joinBeats(parsed.beats));
+            if (script.trim()) {
+              return {
+                script,
+                terms: parsed.terms,
+                titles: parsed.titles,
+                via: "fused",
+                offBudget: beatsOutsideWordBudget(parsed.beats),
+              };
+            }
+          }
+          fusedError = parsed.ok ? "empty_script" : parsed.reason;
+        } catch (err) {
+          fusedError = err instanceof Error ? err.message : "fused_call_failed";
+        }
+        const engine = await engineScript(composedPrompt);
+        return { ...engine, fallbackReason: fusedError ?? "unknown" };
+      }
+      return engineScript(composedPrompt);
+    };
+
     const voiceRate = Number(body.voice_rate) || undefined;
     const bestOfN = body.best_of_n === true;
     const candidateDefs: { id: string; hint: string }[] = bestOfN
@@ -178,23 +317,9 @@ export async function POST(req: NextRequest) {
     const candidateResults = await Promise.allSettled(
       candidateDefs.map(async (cand): Promise<ScriptCandidate> => {
         const composed = composeFor(cand.hint);
-        const r = await mpt.generateScript({
-          video_subject: subject.slice(0, 500),
-          video_language: body.video_language ?? "",
-          paragraph_number: requestedParagraphs,
-          video_script_prompt: composed.prompt,
-          // Narrative/ranking replace the engine's generic explainer system
-          // prompt wholesale (llm.py:908). Delivery rules live inside the
-          // contract already, so they are not duplicated at the user level.
-          ...(systemPrompt ? { custom_system_prompt: systemPrompt } : {}),
-        });
-        let script = r.data?.video_script ?? r.data?.response ?? "";
-        // Deterministic breath pauses: the engine's format_response strips
-        // ALL bracketed text from generated scripts (llm.py:979), so any tag
-        // the LLM wrote is already gone by now — insert them here instead.
-        script = insertParagraphPauses(script);
+        const generated = await generateCandidateScript(composed.prompt);
         const scorecard = scoreScriptCandidate({
-          script,
+          script: generated.script,
           subject,
           mode,
           grounded,
@@ -202,7 +327,17 @@ export async function POST(req: NextRequest) {
           requestedParagraphs,
           voiceRate,
         });
-        return { variantId: cand.id || null, script, scorecard, composed };
+        return {
+          variantId: cand.id || null,
+          script: generated.script,
+          terms: generated.terms,
+          titles: generated.titles,
+          via: generated.via,
+          offBudget: generated.offBudget,
+          fallbackReason: generated.fallbackReason,
+          scorecard,
+          composed,
+        };
       }),
     );
     const okCandidates = candidateResults.flatMap((r) =>
@@ -242,13 +377,14 @@ export async function POST(req: NextRequest) {
     // replaced by the revision's own audit when a revision ships.
     let finalAudit = preAudit;
 
-    // One revise round when the winner misses the accept threshold OR the
-    // audit found fabricated-persona claims: same blocks, user block carries
-    // the named failures as the fix list. The prior draft is deliberately
-    // NOT attached — the 2000-char engine cap would hard-clamp the failure
-    // list before the model reads it, and a diagnosed fresh draft beats a
-    // truncated edit.
+    // Generation loop: N parallel candidates scored by the deterministic
+    // scorecard, best ships; below the accept threshold, ONE revise round
+    // conditioned on the named failures (score-then-revise beats
+    // score-then-reroll: the revision is diagnosed, not re-rolled; more
+    // rounds drift into LLM-judging-itself). Default stays a single
+    // candidate — cost-neutral until the client opts in.
     let revised = false;
+    let reviseError: string | null = null;
     if (
       (best.scorecard.score < SCRIPT_SCORE_ACCEPT || auditFailureNotes.length > 0) &&
       best.scorecard.failures.length + auditFailureNotes.length > 0
@@ -274,18 +410,12 @@ export async function POST(req: NextRequest) {
         context: contextHint ? `Why-now framing: ${contextHint}` : "",
         variant: "",
       }).prompt;
+      // Best-effort — but never silent: a failed revise round is logged with
+      // its reason so the "stuck at warn" case is diagnosable from the trail.
       try {
-        const r = await mpt.generateScript({
-          video_subject: subject.slice(0, 500),
-          video_language: body.video_language ?? "",
-          paragraph_number: requestedParagraphs,
-          video_script_prompt: revisePrompt,
-          ...(systemPrompt ? { custom_system_prompt: systemPrompt } : {}),
-        });
-        let revScript = r.data?.video_script ?? r.data?.response ?? "";
-        revScript = insertParagraphPauses(revScript);
+        const rev = await generateCandidateScript(revisePrompt);
         const revScore = scoreScriptCandidate({
-          script: revScript,
+          script: rev.script,
           subject,
           mode,
           grounded,
@@ -293,7 +423,7 @@ export async function POST(req: NextRequest) {
           requestedParagraphs,
           voiceRate,
         });
-        const revAudit = await auditFor(revScript);
+        const revAudit = await auditFor(rev.script);
         // Ship-rule: a strictly better score always wins; an equal score wins
         // when the revision removed fabricated-persona findings (the
         // audit-triggered revise's whole point — same structure, honest
@@ -306,14 +436,20 @@ export async function POST(req: NextRequest) {
         ) {
           best = {
             variantId: best.variantId,
-            script: revScript,
+            script: rev.script,
+            terms: rev.terms.length > 0 ? rev.terms : best.terms,
+            titles: rev.titles.length > 0 ? rev.titles : best.titles,
+            via: rev.via,
+            offBudget: rev.offBudget ?? best.offBudget,
+            fallbackReason: rev.fallbackReason,
             scorecard: revScore,
             composed: { prompt: revisePrompt, droppedBlocks: [], hardClamped: false },
           };
           finalAudit = revAudit;
           revised = true;
         }
-      } catch {
+      } catch (err) {
+        reviseError = err instanceof Error ? err.message : "revise failed";
         // Revise is best-effort: the scored winner ships regardless.
       }
     }
@@ -322,6 +458,14 @@ export async function POST(req: NextRequest) {
     const videoScriptPrompt = best.composed.prompt;
     const droppedBlocks = best.composed.droppedBlocks;
     const hardClamped = best.composed.hardClamped;
+    // Title candidates at script time: each linted against the FINAL script —
+    // the title↔hook promise check moves from post-render to generation time.
+    // Post-render the social route still produces platform-specific metadata.
+    const titles = best.titles.map((t) => ({
+      text: t,
+      warnings: lintTitleHook(t, script),
+    }));
+    const beatsOutsideWordBudgetCount = best.via === "fused" ? (best.offBudget ?? 0) : 0;
     // Structural gate is contract-modes-only: explainer users did not opt
     // into a beat contract, so paragraph-count messaging would be noise. The
     // duration window stays meaningful for all modes, checked client-side.
@@ -374,10 +518,25 @@ export async function POST(req: NextRequest) {
       meta: {
         chars: script.length,
         grounded,
+        // Which path fed the grounding block (client-provided variant runs
+        // vs the route's own Serper research).
+        ...(clientBlock ? { grounding_source: "client" } : {}),
         context_hint: Boolean(contextHint),
         context_hint_chars: contextHint.length,
         mode,
         prompt_chars: videoScriptPrompt.length,
+        // Fused-generation trail: whether the fused call was active, which
+        // path produced the winner, and the named fallback reason when the
+        // fused reply was unusable.
+        fused: fusionActive,
+        via: best.via,
+        ...(fusionFallbackReason ? { fusion_skipped: fusionFallbackReason } : {}),
+        ...(fusionActive && best.via === "engine" && best.fallbackReason
+          ? { fusion_fallback: best.fallbackReason }
+          : {}),
+        ...(best.terms.length > 0 ? { fused_terms: best.terms.length } : {}),
+        ...(best.titles.length > 0 ? { fused_titles: best.titles.length } : {}),
+        ...(beatsOutsideWordBudgetCount > 0 ? { fused_beats_off_budget: beatsOutsideWordBudgetCount } : {}),
         // Budget enforcement trail: which optional blocks were cut to fit the
         // engine's 2000-char cap (empty = nothing dropped).
         ...(droppedBlocks.length > 0 || hardClamped
@@ -389,6 +548,7 @@ export async function POST(req: NextRequest) {
         ...(bestOfN ? { best_of_n: candidateDefs.length } : {}),
         script_score: best.scorecard.score,
         ...(revised ? { revised: true } : {}),
+        ...(reviseError ? { revise_error: reviseError.slice(0, 120) } : {}),
         // Safety trail: deterministic scan + audit outcome, for the activity
         // log and (via the client) the pre-render panel.
         style_hits: safety.style.map((f) => f.rule).join(","),
@@ -406,6 +566,12 @@ export async function POST(req: NextRequest) {
     });
     return NextResponse.json({
       script,
+      // Beat-aligned terms straight from the fused call (empty on the engine
+      // fallback path — the client's terms route covers that case as before).
+      terms: best.terms,
+      // Title candidates linted against the final script. Each entry's
+      // `warnings` is the title↔hook consistency lint, now at script time.
+      titles,
       issues,
       mode,
       variant: best.variantId,
