@@ -104,6 +104,9 @@ export const VARIANT_HINT_MAX_CHARS = 400;
  *  script's hook at generation time (lintTitleHook) — the title↔hook promise
  *  check moves from post-render to script time. */
 export const TITLE_CANDIDATE_COUNT = 3;
+/** Token budget for the title-regeneration call (3 titles fit easily; the
+ *  budget absorbs JSON scaffolding). */
+export const TITLE_REGEN_LLM_MAX_TOKENS = 500;
 /** Platform title cap used to clamp fused titles (llm.py:1219 tiktok spec:
  *  100 chars — the tightest of the four platforms). */
 export const FUSED_TITLE_MAX_CHARS = 100;
@@ -229,20 +232,24 @@ export const CREATE_GRID_IDLE = "lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]";
  *  reachable without pushing the topic form below the fold. */
 export const DISCOVERY_LIST_MAX_HEIGHT = "28rem";
 
-/** Footage feasibility probe: keywords checked against Pexels per idea
- *  (free API, engine's own key). per_page keeps responses tiny — only the
- *  count matters, never the clips themselves. */
-export const FOOTAGE_PROBE_PER_PAGE = 1;
+/** Footage feasibility probe: keywords checked against the selected stock
+ *  source per idea (free API, engine's own key). Page sizes mirror the
+ *  engine's own searches (material.py) — the probe must read the same pool
+ *  the engine will, or its verdict diverges from the materials stage. */
+export const FOOTAGE_PROBE_PEXELS_PAGE_SIZE = 20;
 export const FOOTAGE_PROBE_TIMEOUT_MS = 10_000;
-/** Coverr returns no total count — only a hits array capped by page_size.
- *  A handful of hits is enough to distinguish "has clips" from "empty". */
-export const FOOTAGE_PROBE_COVERR_PAGE_SIZE = 6;
+/** Coverr: the engine fetches page_size hits and duration-filters them
+ *  (material.py search_videos_coverr) — same page size here. */
+export const FOOTAGE_PROBE_COVERR_PAGE_SIZE = 20;
 /** Pixabay's API has no orientation filter and rejects per_page < 3 — the
- *  probe samples this many hits (well above the floor) and counts the ones
- *  the engine could actually use (portrait rendition ≥ target res).
+ *  probe samples this many hits and counts the ones the engine could
+ *  actually use (portrait rendition ≥ target res AND source duration ≥ the
+ *  clip duration in use — the engine's search applies the same duration
+ *  prefilter, so a probe that ignores it disagrees with the engine: the
+ *  "probe said 1/3 ok, engine found 0" live case).
  *  Landscape-heavy pools (e.g. 46/50 landscape for "nail polish") must not
  *  badge as "93 clips". */
-export const FOOTAGE_PROBE_PIXABAY_SAMPLE = 12;
+export const FOOTAGE_PROBE_PIXABAY_SAMPLE = 50;
 /** Submit-time terms preflight probes EVERY submitted term up to this cap
  *  (free API calls; MAX_TERMS_UI is the UI's own terms cap, so the two
  *  ceilings are one value by construction). The old 3-term cap left terms
@@ -279,3 +286,44 @@ export const DEFAULT_VIDEO_SOURCE = "pexels";
  *  visible to a running engine until restart (web config route states this). */
 export const ENGINE_RESTART_NOTE =
   "the engine reads its config at startup — run ./dev.sh after adding a key";
+
+// ── Adaptive clip duration (first principles) ───────────────────────────────
+// The narration audio is the master timeline; the engine fills it with cuts
+// of at most `video_clip_duration` seconds (video.py slices sources into
+// segments of that length). The setting therefore does two jobs at once:
+// (a) PACING — cut rhythm = narration_seconds / clip_duration;
+// (b) SUPPLY — the engine's stock search discards sources shorter than the
+//     clip duration (material.py minimum_duration), so a bigger clip duration
+//     shrinks the usable catalog. The constants below let the app derive the
+//     value from the script + the live probe instead of a fixed number.
+
+/** Default clip duration (seconds) when nothing better is known — the
+ *  long-standing manual default, kept as the fallback when no script or no
+ *  probe data exists to derive from. */
+export const DEFAULT_CLIP_DURATION_S = 4;
+/** Cut-rhythm target for Shorts/Reels pacing: narration_seconds / this value
+ *  is the ideal cut length before supply constraints are applied. */
+export const TARGET_CUT_COUNT = 15;
+/** Pacing floor/ceiling for a single cut. Below ~2.5s a cut reads as a flash
+ *  frame; above ~6s static stock footage feels slideshow-like. */
+export const CLIP_DURATION_MIN_S = 2.5;
+export const CLIP_DURATION_MAX_S = 6;
+/** Footage seconds the probe must find beyond the narration length before a
+ *  candidate clip duration counts as covered (frame-rounding margin — the
+ *  engine itself adds a safety margin, video.py _VIDEO_DURATION_SAFETY_MARGIN). */
+export const COVERAGE_MARGIN_S = 1;
+/** Step size when walking the candidate clip duration down from the pacing
+ *  ideal to the floor while hunting for a supply-covered value (seconds). */
+export const CLIP_DURATION_STEP_S = 0.5;
+/** Engine parity: app/services/material.py search floor — sources shorter
+ *  than this are discarded even with the relaxed prefilter (config key
+ *  `video_min_source_duration_s`). Probes must filter identically or their
+ *  verdict diverges from the engine's. */
+export const VIDEO_MIN_SOURCE_DURATION_S = 2;
+
+// ── Subtitle defaults (per aspect, Advanced-overridable) ────────────────────
+/** 9:16 is the co-pilot's default aspect; the values mirror the engine's
+ *  defaults (schema.py) so an untouched form renders exactly as the engine
+ *  would render it without the app. */
+export const DEFAULT_FONT_SIZE = 64;
+export const DEFAULT_SUBTITLE_POSITION = "two_thirds_bottom";

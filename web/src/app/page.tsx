@@ -23,6 +23,9 @@ import {
 import {
   CREATE_GRID_IDLE,
   CREATE_GRID_RENDERING,
+  DEFAULT_CLIP_DURATION_S,
+  DEFAULT_FONT_SIZE,
+  DEFAULT_SUBTITLE_POSITION,
   DEFAULT_VOICE_RATE,
   DEFAULT_MATCH_MATERIALS_TO_SCRIPT,
   DISCOVERY_CARD_STALE_HOURS,
@@ -38,6 +41,7 @@ import {
   VOICE_RATE_MAX,
   VOICE_RATE_MIN,
 } from "@/lib/constants";
+import { deriveClipDuration } from "@/lib/footage";
 import type { ScriptMode } from "@/lib/scriptPrompts";
 import {
   composeUserScriptPrompt,
@@ -173,8 +177,12 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
   const [titles, setTitles] = useState<{ text: string; warnings: string[] }[]>([]);
   const [footageProbe, setFootageProbe] = useState<{
     source_label: string;
-    results: { term: string; state: string; clips: number }[];
+    results: { term: string; state: string; clips: number; usable_durations?: number[] }[];
     empty_terms: string[];
+    error_terms?: string[];
+    broadened?: { from: string; to: string; clips: number; rejected: string[] }[];
+    terms?: string[];
+    clip_duration?: number;
   } | null>(null);
   const [probeStatus, setProbeStatus] = useState<"idle" | "loading">("idle");
   const [probeError, setProbeError] = useState<string | null>(null);
@@ -274,10 +282,18 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
   // Set once the user changes the source — blocks the config hydration from
   // overwriting an explicit in-session choice.
   const sourceTouchedRef = useRef(false);
-  const [clipDuration, setClipDuration] = useState(4);
+  const [clipDuration, setClipDuration] = useState(DEFAULT_CLIP_DURATION_S);
+  // Clip duration "auto": the cut length is derived from the script's
+  // narration length (pacing ceiling) and the footage probe's measured
+  // supply (engine discards sources shorter than a cut, so a big cut
+  // shrinks the catalog). Editing the number switches to a manual pin.
+  const [clipDurationAuto, setClipDurationAuto] = useState(true);
+  // Submit-time automatic decisions, rendered so they are never silent:
+  // source failover, broadened terms, the derived clip duration.
+  const [submitNotice, setSubmitNotice] = useState<string | null>(null);
   const [concatMode, setConcatMode] = useState<"random" | "sequential">("sequential");
-  const [fontSize, setFontSize] = useState(64);
-  const [subtitlePosition, setSubtitlePosition] = useState("two_thirds_bottom");
+  const [fontSize, setFontSize] = useState(DEFAULT_FONT_SIZE);
+  const [subtitlePosition, setSubtitlePosition] = useState(DEFAULT_SUBTITLE_POSITION);
   const [bgmVolume, setBgmVolume] = useState(0.2);
   // Story ordering: visuals follow the script narration (engine forces
   // sequential concat in this mode). Default on — see docs/QUALITY.md.
@@ -642,6 +658,13 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
         setFootageProbe(null);
       } else if (Array.isArray(j.results)) {
         setFootageProbe(j);
+        // Broadened terms are adopted as the working set — the submit must
+        // send exactly the terms this verdict describes. Hand-curated terms
+        // keep their edited guard (regeneration still asks), and every
+        // replacement is shown in the verdict line below, never silent.
+        if (Array.isArray(j.terms) && Array.isArray(j.broadened) && j.broadened.length > 0) {
+          setTerms(j.terms as string[]);
+        }
       } else {
         // A malformed response is a failure, not an empty verdict — surface
         // it, never render garbage as "0/N terms have clips".
@@ -1076,6 +1099,7 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
     setSubmitting(true);
     setSubmitError(null);
     setPreflightWarn([]);
+    setSubmitNotice(null);
     const body: GenerateTaskRequest = {
       video_subject: topic.trim(),
       ...(script.trim() ? { video_script: script.trim() } : {}),
@@ -1092,7 +1116,8 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
       // "auto" omits the field — the server resolves the best keyed source
       // per task (STOCK_SOURCE_PREFERENCE) and records the decision.
       ...(source !== "auto" ? { video_source: source } : {}),
-      video_clip_duration: clipDuration,
+      video_clip_duration: Math.round(effectiveClipDuration * 10) / 10,
+      clip_duration_auto: clipDurationAuto,
       video_concat_mode: concatMode,
       match_materials_to_script: matchScript,
       n_threads: 4,
@@ -1122,6 +1147,31 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
         return;
       }
       setPreflightWarn(preflightWarningsFrom(json.safety_preflight));
+      // Automatic decisions the server made for this task — each one is a
+      // sentence, never a silent default.
+      const notices: string[] = [];
+      if (json.source_switched) {
+        notices.push(
+          `${SOURCE_LABELS[json.source_switched.from] ?? json.source_switched.from} had no clips for the footage terms — task switched to ${
+            SOURCE_LABELS[json.source_switched.to] ?? json.source_switched.to
+          }.`,
+        );
+      }
+      if (Array.isArray(json.terms_broadened) && json.terms_broadened.length > 0) {
+        notices.push(
+          `${json.terms_broadened.length} footage term${json.terms_broadened.length === 1 ? "" : "s"} broadened for stock supply: ${json.terms_broadened
+            .map((b: { from: string; to: string }) => `“${b.from}” → “${b.to}”`)
+            .join(", ")}.`,
+        );
+      }
+      if (json.clip_duration !== undefined) {
+        notices.push(
+          json.clip_duration_derivation
+            ? `Clip duration auto: ${json.clip_duration}s (${Math.round(json.clip_duration_derivation.narration_seconds)}s narration, ${json.clip_duration_derivation.supply_seconds}s footage supply${json.clip_duration_derivation.supply_short ? ", supply short" : ""}).`
+            : `Clip duration: ${json.clip_duration}s.`,
+        );
+      }
+      if (notices.length > 0) setSubmitNotice(notices.join(" "));
       setTasks((t) => [
         {
           id: json.data.task_id,
@@ -1217,6 +1267,25 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
     [script],
   );
 
+  // Adaptive clip duration recommendation — client-side preview of exactly
+  // what the server derives at submit (same pure function, same inputs):
+  // pacing ideal from the narration length, walked down until the probe's
+  // measured footage supply covers it. The server re-derives authoritatively
+  // at submit; this exists so the Advanced panel shows the value BEFORE any
+  // spend instead of revealing it after.
+  const clipRecommendation = useMemo(() => {
+    if (!clipDurationAuto || !script.trim() || !footageProbe) return null;
+    const usable = (footageProbe.results ?? []).flatMap(
+      (r) => (Array.isArray(r.usable_durations) ? r.usable_durations : []),
+    );
+    if (usable.length === 0) return null;
+    return deriveClipDuration(estimateNarrationSeconds(script, { voiceRate }), usable);
+  }, [clipDurationAuto, script, footageProbe, voiceRate]);
+  // The clip duration the submit actually sends.
+  const effectiveClipDuration = clipDurationAuto
+    ? clipRecommendation?.value ?? DEFAULT_CLIP_DURATION_S
+    : clipDuration;
+
   // Live pre-flight cost estimate (only meaningful when pricing is loaded)
   const costEst = useMemo(() => {
     if (!pricing) return null;
@@ -1226,7 +1295,7 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
         // "auto" prices with the server-resolved source; unset only when the
         // config hasn't loaded yet (estimateTaskCost falls back to pexels=free).
         video_source: source === "auto" ? autoResolvedSource || undefined : source,
-        video_clip_duration: clipDuration,
+        video_clip_duration: effectiveClipDuration,
         paragraph_number: paragraphNumber,
         video_count: videoCount,
         narration_seconds: seconds,
@@ -1236,7 +1305,7 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
       pricing,
       health?.engine.model ?? "default",
     );
-  }, [pricing, source, autoResolvedSource, clipDuration, paragraphNumber, videoCount, script, voiceRate, voice, health?.engine.model]);
+  }, [pricing, source, autoResolvedSource, effectiveClipDuration, paragraphNumber, videoCount, script, voiceRate, voice, health?.engine.model]);
 
   return (
     <div
@@ -1825,14 +1894,25 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
             <p className="mt-1 text-[11px] text-warn">footage check failed: {probeError}</p>
           )}
           {footageProbe && probeStatus === "idle" && !probeError && (
-            <p className={`mt-1 text-[11px] ${footageProbe.empty_terms.length > 0 ? "text-warn" : "text-ok"}`}>
-              footage check ({footageProbe.source_label}):{" "}
-              {footageProbe.results.filter((r) => r.state === "ok").length}/{footageProbe.results.length} terms have
-              vertical clips
-              {footageProbe.empty_terms.length > 0
-                ? ` — empty: ${footageProbe.empty_terms.join(", ")} (broaden or replace before rendering)`
-                : ""}
-            </p>
+            <>
+              <p className={`mt-1 text-[11px] ${footageProbe.empty_terms.length > 0 ? "text-warn" : "text-ok"}`}>
+                footage check ({footageProbe.source_label}):{" "}
+                {footageProbe.results.filter((r) => r.state === "ok").length}/{footageProbe.results.length} terms have
+                vertical clips
+                {footageProbe.empty_terms.length > 0
+                  ? ` — empty: ${footageProbe.empty_terms.join(", ")} (broaden or replace before rendering)`
+                  : ""}
+                {footageProbe.error_terms && footageProbe.error_terms.length > 0
+                  ? ` — uncheckable (probe failed): ${footageProbe.error_terms.join(", ")}`
+                  : ""}
+              </p>
+              {footageProbe.broadened && footageProbe.broadened.length > 0 && (
+                <p className="mt-0.5 text-[11px] text-muted">
+                  broadened for stock supply:{" "}
+                  {footageProbe.broadened.map((b) => `“${b.from}” → “${b.to}”`).join(", ")}
+                </p>
+              )}
+            </>
           )}
           {confirmReplaceTerms && termsEdited && (
             <Alert tone="warn" className="mt-2">
@@ -2162,14 +2242,47 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <Label hint={`${clipDuration}s`}>Clip duration</Label>
+              <Label hint={`${effectiveClipDuration}s${clipDurationAuto ? " · auto" : ""}`}>
+                Clip duration
+              </Label>
               <TextInput
                 type="number"
                 min={1}
                 max={15}
-                value={clipDuration}
-                onChange={(e) => setClipDuration(Number(e.target.value))}
+                step={0.5}
+                value={effectiveClipDuration}
+                onChange={(e) => {
+                  // Editing the value switches to a manual pin — the auto
+                  // derivation is a default, never a fight with the user.
+                  setClipDurationAuto(false);
+                  setClipDuration(Number(e.target.value));
+                }}
               />
+              <p className="mt-1 text-[11px] text-muted">
+                {clipDurationAuto ? (
+                  clipRecommendation ? (
+                    <>
+                      auto: {clipRecommendation.value}s — {Math.round(clipRecommendation.narrationSeconds)}s
+                      narration ÷ cut rhythm, walked down to the{" "}
+                      {clipRecommendation.supplySeconds}s of footage the check found
+                      {clipRecommendation.supplyShort ? " (supply short — source may fail over)" : ""}.
+                    </>
+                  ) : (
+                    <>auto: {DEFAULT_CLIP_DURATION_S}s until the script + footage check exist.</>
+                  )
+                ) : (
+                  <>
+                    manual.{" "}
+                    <button
+                      type="button"
+                      className="underline"
+                      onClick={() => setClipDurationAuto(true)}
+                    >
+                      back to auto
+                    </button>
+                  </>
+                )}
+              </p>
             </div>
             <div>
               <Label
@@ -2258,6 +2371,11 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
         {submitError && (
           <Alert tone="error" className="mt-2">
             {describeHelperError(submitError).message}
+          </Alert>
+        )}
+        {submitNotice && (
+          <Alert tone="info" className="mt-2">
+            {submitNotice}
           </Alert>
         )}
         {preflightWarn.length > 0 && (

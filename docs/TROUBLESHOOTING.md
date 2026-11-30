@@ -7,7 +7,8 @@
 | "Engine is not reachable" banner | `tail -f /tmp/mpt-engine.log` | engine crashed or port moved — check `listen_port` in `engine/config.toml` matches `web/.env.local:MPT_API_URL` |
 | Port 8080/8081 already in use | `lsof -nP -iTCP:8081 -sTCP:LISTEN` | `setup.sh` picks a free port at seed time; if it collides later, change `listen_port` + `MPT_API_URL` together |
 | `./dev.sh` exits immediately | see its stdout | one service failed to start; the engine log is at `/tmp/mpt-engine.log` |
-| Settings saved but behavior unchanged | — | the engine reads config.toml at startup: restart `./dev.sh` |
+| Settings saved but behavior unchanged | — | keys hot-reload into the running engine automatically (`POST /api/v1/config/reload`, called by the settings save). If the engine was down during the save, restart `./dev.sh` |
+| "0 vertical clips found on <source>" after a task failed | the failed task's live probe verdict (all its terms, any-usable) | true-empty → the submit preflight already auto-broadens terms and fails over to the next keyed source; if it still blocks, broaden the terms or add a second source key. `live: "ok"` + failure ⇒ stale engine config — the settings save now reloads it, restart only as fallback |
 | Discover / helper button does nothing | open the **Flow status** panel (right column) | inline error names the cause; "Serper key missing" → paste a serper.dev key in Settings |
 
 ## Configuration

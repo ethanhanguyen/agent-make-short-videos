@@ -42,17 +42,24 @@ vi.mock("@/lib/config", async (importOriginal) => ({
     ofox_api_key: "of-key",
   }),
 }));
-vi.mock("@/lib/footage", () => ({ probeIdeas: vi.fn() }));
+vi.mock("@/lib/footage", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/footage")>()),
+  probeIdeas: vi.fn(),
+  probeWithBroadening: vi.fn(),
+}));
 
 import { POST } from "./route";
 import { mpt } from "@/lib/mpt";
 import { readEngineConfig, readWebUiSettings, sourceKeyStatusFrom } from "@/lib/config";
 import { readTaskIndex } from "@/lib/tasksIndex";
-import { probeIdeas } from "@/lib/footage";
+import { probeIdeas, probeWithBroadening } from "@/lib/footage";
+import { estimateNarrationSeconds } from "@/lib/narration";
 import { logActivity } from "@/lib/activity";
 
 const statusMock = vi.mocked(sourceKeyStatusFrom);
 const probeMock = vi.mocked(probeIdeas);
+const broadeningMock = vi.mocked(probeWithBroadening);
+const narrationMock = vi.mocked(estimateNarrationSeconds);
 const cfgMock = vi.mocked(readEngineConfig);
 const webuiMock = vi.mocked(readWebUiSettings);
 const indexMock = vi.mocked(readTaskIndex);
@@ -75,6 +82,17 @@ const BASE_BODY = {
 beforeEach(() => {
   statusMock.mockReset();
   probeMock.mockReset();
+  broadeningMock.mockReset();
+  broadeningMock.mockImplementation(async (term: string) => {
+    // Default: keep the original term (the tests below override this when
+    // broadening matters). Never calls the real probe.
+    return {
+      from: term,
+      to: term,
+      result: { state: "empty" as const, clips: 0, term },
+      rejected: [],
+    };
+  });
   cfgMock.mockClear();
   webuiMock.mockReset();
   webuiMock.mockResolvedValue({ serper_api_key: "", persona: "", safety: {} });
@@ -100,7 +118,13 @@ describe("generate route material-source preflight", () => {
   });
 
   it("blocks the keyed-but-empty case (live coverr/nail-polish failure) before the engine", async () => {
-    statusMock.mockReturnValue({ ok: true, gated: true, keyPresent: true, alternative: "pixabay" });
+    statusMock.mockImplementation((_cfg: unknown, source: string) => ({
+      ok: source === "coverr",
+      gated: true,
+      keyPresent: true,
+      alternative: source === "coverr" ? "pixabay" : "coverr",
+    }));
+    // Every keyed source probes empty — pixabay (the alternative) included.
     probeMock.mockResolvedValue({
       probes: new Map([
         ["nail polish", { state: "empty", clips: 0, term: "nail polish" }],
@@ -115,8 +139,47 @@ describe("generate route material-source preflight", () => {
     expect(json.error).toContain("nail polish, manicure");
     expect(json.error).toContain("Pixabay, which is configured");
     expect(mpt.submitTask).not.toHaveBeenCalled();
+    // Probed floor = the engine's own search floor (min(clip duration, 2)).
     expect(probeMock).toHaveBeenCalledWith(
-      ["nail polish", "manicure"], "coverr", "cv-key", "9:16",
+      ["nail polish", "manicure"], "coverr", "cv-key", "9:16", 2,
+    );
+    // Auto-failover actually probed the configured alternative before blocking.
+    expect(probeMock).toHaveBeenCalledWith(
+      ["nail polish", "manicure"], "pixabay", "pb-key", "9:16", 2,
+    );
+  });
+
+  it("auto-fails-over to a keyed alternative with supply instead of blocking", async () => {
+    statusMock.mockImplementation((_cfg: unknown, source: string) => ({
+      ok: true,
+      gated: true,
+      keyPresent: true,
+      alternative: source === "coverr" ? "pixabay" : "coverr",
+    }));
+    // Coverr: everything empty. Pixabay (probed by the failover loop): supply.
+    probeMock.mockImplementation(async (_terms: readonly string[], source: string) => ({
+      probes: new Map(
+        ["nail polish", "manicure"].map((t) => [
+          t,
+          source === "pixabay"
+            ? { state: "ok" as const, clips: 6, term: t, usableDurations: [11, 8] }
+            : { state: "empty" as const, clips: 0, term: t },
+        ]),
+      ),
+      failures: [],
+    }));
+    const res = await POST(req({ ...BASE_BODY, video_source: "coverr" }));
+    expect(res.status).toBe(200);
+    const sent = vi.mocked(mpt.submitTask).mock.calls[0][0];
+    expect(sent.video_source).toBe("pixabay");
+    const json = (await res.json()) as { source_switched: { from: string; to: string } };
+    expect(json.source_switched).toMatchObject({ from: "coverr", to: "pixabay" });
+    expect(logActivity).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: "probe",
+        ok: true,
+        meta: expect.objectContaining({ failed_over_to: "pixabay" }),
+      }),
     );
   });
 
@@ -337,7 +400,7 @@ describe("generate route material-source preflight", () => {
     const json = (await res.json()) as { error: string };
     expect(json.error).toContain("0 vertical clips found on Pixabay");
     expect(probeMock).toHaveBeenCalledWith(
-      ["nail polish", "manicure"], "pixabay", "pb-key", "9:16",
+      ["nail polish", "manicure"], "pixabay", "pb-key", "9:16", 2,
     );
   });
 });
@@ -552,6 +615,7 @@ describe("generate route terms-probe coverage + visual repeat", () => {
       "pexels",
       "px-key",
       "9:16",
+      2, // engine search floor (min(4s default clip duration, 2s config floor))
     );
     expect(mpt.submitTask).toHaveBeenCalledTimes(1);
   });
@@ -613,5 +677,151 @@ describe("generate route terms-probe coverage + visual repeat", () => {
       warned: false,
       threshold: 60,
     });
+  });
+});
+
+// ── Adaptive clip duration + term broadening (submit preflight) ─────────────
+
+describe("generate route adaptive clip duration + term broadening", () => {
+  const okStatus = { ok: true, gated: true, keyPresent: true, alternative: null };
+
+  beforeEach(() => {
+    statusMock.mockReturnValue(okStatus as never);
+    narrationMock.mockReturnValue(0);
+    probeMock.mockResolvedValue({
+      probes: new Map(
+        ["nail polish", "manicure"].map((t) => [
+          t,
+          { state: "ok" as const, clips: 10, term: t, usableDurations: [12, 9, 7] },
+        ]),
+      ),
+      failures: [],
+    });
+  });
+
+  it("auto: derives the clip duration from narration length + probed supply", async () => {
+    // 60s narration → pacing ideal 4s; supply at 4s = 3×4s×2 terms = 24s… wait:
+    // supply = Σ min(dur, c) = 6 sources × 4 = 24s < 61 needed → walks down
+    // to the 2.5s floor and flags supply-short. Both halves are asserted:
+    // the walk DID happen and the UI is told why.
+    narrationMock.mockReturnValue(60);
+    const res = await POST(req({
+      ...BASE_BODY,
+      video_script: "A calm story about the sea.\n\nIt ended well for everyone.",
+      clip_duration_auto: true,
+    }));
+    expect(res.status).toBe(200);
+    const sent = vi.mocked(mpt.submitTask).mock.calls[0][0];
+    expect(sent.video_clip_duration).toBe(2.5);
+    expect("clip_duration_auto" in sent).toBe(false); // app-only, never forwarded
+    const json = (await res.json()) as {
+      clip_duration: number;
+      clip_duration_derivation: { narration_seconds: number; supply_seconds: number; supply_short: boolean };
+    };
+    expect(json.clip_duration).toBe(2.5);
+    expect(json.clip_duration_derivation).toEqual({
+      narration_seconds: 60,
+      supply_seconds: 15,
+      supply_short: true,
+    });
+    expect(logActivity).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: "generate",
+        meta: expect.objectContaining({
+          clip_duration_auto: true,
+          clip_narration_s: 60,
+          clip_supply_short: true,
+        }),
+      }),
+    );
+  });
+
+  it("auto: keeps the pacing ideal when supply comfortably covers the narration", async () => {
+    narrationMock.mockReturnValue(30); // needs 31s; pacing ideal = clamp(2, 2.5, 6) = 2.5s
+    // 14 usable sources of 12s → supply at 2.5s = 35 ≥ 31 → the ideal holds,
+    // no walk needed, no supply warning.
+    probeMock.mockResolvedValue({
+      probes: new Map(
+        ["nail polish", "manicure"].map((t) => [
+          t,
+          { state: "ok" as const, clips: 7, term: t, usableDurations: [12, 12, 12, 12, 12, 12, 12] },
+        ]),
+      ),
+      failures: [],
+    });
+    const res = await POST(req({
+      ...BASE_BODY,
+      video_script: "A calm story about the sea.\n\nIt ended well for everyone.",
+      clip_duration_auto: true,
+    }));
+    const sent = vi.mocked(mpt.submitTask).mock.calls[0][0];
+    expect(sent.video_clip_duration).toBe(2.5);
+    const json = (await res.json()) as { clip_duration_derivation: { supply_short: boolean; supply_seconds: number } };
+    expect(json.clip_duration_derivation.supply_short).toBe(false);
+    expect(json.clip_duration_derivation.supply_seconds).toBe(35);
+  });
+
+  it("auto with no probe data falls back to the submitted default (never a guess)", async () => {
+    narrationMock.mockReturnValue(60);
+    probeMock.mockResolvedValue({ probes: new Map(), failures: ["nail polish", "manicure"] });
+    const res = await POST(req({
+      ...BASE_BODY,
+      video_script: "A calm story about the sea.\n\nIt ended well for everyone.",
+      clip_duration_auto: true,
+    }));
+    expect(res.status).toBe(200);
+    const sent = vi.mocked(mpt.submitTask).mock.calls[0][0];
+    expect(sent.video_clip_duration).toBe(5); // the clamped request value
+    const json = (await res.json()) as { clip_duration_derivation?: unknown };
+    expect(json.clip_duration_derivation).toBeUndefined();
+  });
+
+  it("manual clip duration is never overridden", async () => {
+    narrationMock.mockReturnValue(60);
+    const res = await POST(req({
+      ...BASE_BODY,
+      video_script: "A calm story about the sea.\n\nIt ended well for everyone.",
+      video_clip_duration: 7,
+      clip_duration_auto: false,
+    }));
+    const sent = vi.mocked(mpt.submitTask).mock.calls[0][0];
+    expect(sent.video_clip_duration).toBe(7);
+    // Probe floor matches the engine's min(7, 2) = 2.
+    expect(probeMock.mock.calls[0][4]).toBe(2);
+  });
+
+  it("empty terms are rewritten through the ladder and the rewritten set is submitted", async () => {
+    probeMock.mockResolvedValue({
+      probes: new Map([
+        ["person frustrated laptop typing", { state: "empty", clips: 0, term: "person frustrated laptop typing" }],
+        ["manicure", { state: "ok", clips: 3, term: "manicure", usableDurations: [10] }],
+      ]),
+      failures: [],
+    });
+    broadeningMock.mockResolvedValue({
+      from: "person frustrated laptop typing",
+      to: "laptop typing",
+      result: { state: "ok", clips: 4, term: "laptop typing", usableDurations: [8] },
+      rejected: [{ term: "frustrated laptop typing", clips: 0 }],
+    });
+    const res = await POST(req({
+      ...BASE_BODY,
+      video_terms: ["person frustrated laptop typing", "manicure"],
+    }));
+    expect(res.status).toBe(200);
+    const sent = vi.mocked(mpt.submitTask).mock.calls[0][0];
+    expect(sent.video_terms).toEqual(["laptop typing", "manicure"]);
+    const json = (await res.json()) as {
+      terms_broadened: { from: string; to: string }[];
+    };
+    expect(json.terms_broadened).toEqual([
+      { from: "person frustrated laptop typing", to: "laptop typing", clips: 4, rejected: ["frustrated laptop typing"] },
+    ]);
+    expect(logActivity).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: "probe",
+        meta: expect.objectContaining({ broadened: expect.stringContaining("laptop typing") }),
+      }),
+    );
   });
 });

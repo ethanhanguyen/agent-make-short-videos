@@ -61,8 +61,21 @@ Only the **selected** provider's keys are written; the others are left as-is.
 
 ## Applying changes
 
-The engine reads `config.toml` **once at startup**. After saving in Settings,
-restart `./dev.sh`. The Settings page says so explicitly after a successful save.
+The engine reads `config.toml` at startup, but every Settings save now also
+calls `POST /api/v1/config/reload`, which re-reads the file into the running
+engine — a freshly saved API key is usable by the very next task, no restart.
+If the engine was unreachable during the save, the Settings page says so and
+a `./dev.sh` restart remains the fallback. (Import-time snapshots — the task
+manager's Redis/concurrency settings — still need a restart; everything read
+lazily through `config.<section>`, i.e. all API keys and material settings,
+is live after a reload.)
+
+Engine config keys added by the co-pilot:
+
+| Key | Meaning |
+| --- | --- |
+| `video_min_source_duration_s` | search floor for stock sources (default 2.0): sources shorter than a cut are still usable, so the floor must not track the clip duration |
+| `pixabay_search_per_page` | Pixabay search pool size (default 50) — the web footage probe samples the same value so its verdict predicts the materials stage |
 
 ## Verify configuration
 

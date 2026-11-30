@@ -21,6 +21,7 @@ import { mpt, TaskState } from "@/lib/mpt";
 import { sourceKeyStatus, readEngineConfig, sourceKeyField } from "@/lib/config";
 import { probeIdeas } from "@/lib/footage";
 import { readTaskIndex } from "@/lib/tasksIndex";
+import { logActivity } from "@/lib/activity";
 
 const getTaskMock = vi.mocked(mpt.getTask);
 const statusMock = vi.mocked(sourceKeyStatus);
@@ -79,8 +80,44 @@ describe("GET /api/mpt/tasks/[id] material enrichment", () => {
       alternative: "pixabay",
       live: "empty",
     });
-    // The probe used the task's own first term, not the subject.
+    // The probe used the task's own terms, not the subject.
     expect(probeMock.mock.calls[0][0]).toEqual(["ocean waves drone"]);
+  });
+
+  it("verifies ALL the task's terms — any usable term ⇒ live ok (the mis-hint fix)", async () => {
+    // The live case: verify probed only terms[0], which happened to be the
+    // empty one, and the hint blamed the catalog instead of the stale engine
+    // config. The verdict must mirror the preflight's usable>0 semantics.
+    indexMock.mockResolvedValue({
+      t9: {
+        task_id: "t9",
+        subject: "ocean waves",
+        terms: ["person frustrated laptop typing", "ocean waves drone"],
+        ts: 0,
+      },
+    } as never);
+    getTaskMock.mockResolvedValue(failedTask("failed to download video materials from pixabay", "t9") as never);
+    statusMock.mockResolvedValue({ ok: true, gated: true, keyPresent: true, alternative: "coverr" });
+    probeMock.mockResolvedValue({
+      probes: new Map([
+        ["person frustrated laptop typing", { state: "empty", clips: 0, term: "person frustrated laptop typing" }],
+        ["ocean waves drone", { state: "ok", clips: 7, term: "ocean waves drone" }],
+      ]),
+      failures: [],
+    });
+    const res = await get("t9");
+    const json = (await res.json()) as { data: { material?: { live?: string } } };
+    expect(json.data.material?.live).toBe("ok"); // ⇒ the truthful restart/stale-config hint
+    expect(probeMock.mock.calls[0][0]).toEqual([
+      "person frustrated laptop typing",
+      "ocean waves drone",
+    ]);
+    expect(logActivity).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: "probe",
+        meta: expect.objectContaining({ verify: "ok", usable_terms: 1, terms_probed: 2 }),
+      }),
+    );
   });
 
   it("live probe ok while the engine failed → stale in-memory config", async () => {

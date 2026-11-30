@@ -8,7 +8,7 @@ import {
   safetySettingsFrom,
   scriptFusionEnabled,
 } from "@/lib/config";
-import { chat } from "@/lib/llm";
+import { chat, parseJsonObject } from "@/lib/llm";
 import { readPricing, record } from "@/lib/costServer";
 import {
   BANNED_STYLE_RULE,
@@ -41,6 +41,8 @@ import {
   ESTIMATED_CHARS_PER_TOKEN,
   FUSION_LLM_MAX_TOKENS,
   GROUNDING_BLOCK_MAX_CHARS,
+  TITLE_CANDIDATE_COUNT,
+  TITLE_REGEN_LLM_MAX_TOKENS,
 } from "@/lib/constants";
 
 export const dynamic = "force-dynamic";
@@ -370,12 +372,26 @@ export async function POST(req: NextRequest) {
         ? auditScript(s, subject)
         : Promise.resolve(null);
     const preAudit = await auditFor(best.script);
+    // Deception findings (broken title promises) feed the revise loop exactly
+    // like fabricated ones — the audit that caught "title promises 5, script
+    // delivers 4" on a live run was display-only because only "fabricated"
+    // was wired in, and the broken-promise script shipped at the accept
+    // threshold. Policy buckets that must close the loop live here, named:
+    const REVISE_AUDIT_CATEGORIES = ["fabricated", "deception"] as const;
     const auditFailureNotes = (preAudit?.findings ?? [])
-      .filter((f) => f.category === "fabricated")
+      .filter((f) => (REVISE_AUDIT_CATEGORIES as readonly string[]).includes(f.category))
       .map((f) => f.note);
     // The audit that ships with the script: the winner's pre-revision audit,
     // replaced by the revision's own audit when a revision ships.
     let finalAudit = preAudit;
+    // A failed PROMISE dimension triggers the revise round even at the accept
+    // threshold: the tolerance "at most one 20-point dim failing" was meant
+    // for style nits — shipping a script whose title promises something the
+    // viewer never gets is the deceptive-practices risk the scorecard exists
+    // to name. The live case: score exactly 80 with the promise dim failed.
+    const promiseFailed = (s: ScriptScorecard) =>
+      s.dims.find((d) => d.id === "promise")?.pass === false;
+    const promiseDimFailed = promiseFailed(best.scorecard);
 
     // Generation loop: N parallel candidates scored by the deterministic
     // scorecard, best ships; below the accept threshold, ONE revise round
@@ -386,7 +402,9 @@ export async function POST(req: NextRequest) {
     let revised = false;
     let reviseError: string | null = null;
     if (
-      (best.scorecard.score < SCRIPT_SCORE_ACCEPT || auditFailureNotes.length > 0) &&
+      (best.scorecard.score < SCRIPT_SCORE_ACCEPT ||
+        auditFailureNotes.length > 0 ||
+        promiseDimFailed) &&
       best.scorecard.failures.length + auditFailureNotes.length > 0
     ) {
       const revisePrompt = composePromptBlocks({
@@ -425,14 +443,20 @@ export async function POST(req: NextRequest) {
         });
         const revAudit = await auditFor(rev.script);
         // Ship-rule: a strictly better score always wins; an equal score wins
-        // when the revision removed fabricated-persona findings (the
+        // when the revision removed revise-triggering audit findings (the
         // audit-triggered revise's whole point — same structure, honest
-        // framing).
+        // framing) OR fixed the promise dim the winner shipped with (the
+        // equal-score case where the revise round was triggered by
+        // promiseDimFailed — otherwise the fix would never be adopted).
         const fabCount = (a: ScriptAudit | null) =>
-          (a?.findings ?? []).filter((f) => f.category === "fabricated").length;
+          (a?.findings ?? []).filter(
+            (f) => (REVISE_AUDIT_CATEGORIES as readonly string[]).includes(f.category),
+          ).length;
         if (
           revScore.score > best.scorecard.score ||
-          (revScore.score === best.scorecard.score && fabCount(revAudit) < fabCount(preAudit))
+          (revScore.score === best.scorecard.score &&
+            (fabCount(revAudit) < fabCount(preAudit) ||
+              (promiseDimFailed && !promiseFailed(revScore))))
         ) {
           best = {
             variantId: best.variantId,
@@ -461,10 +485,66 @@ export async function POST(req: NextRequest) {
     // Title candidates at script time: each linted against the FINAL script —
     // the title↔hook promise check moves from post-render to generation time.
     // Post-render the social route still produces platform-specific metadata.
-    const titles = best.titles.map((t) => ({
-      text: t,
-      warnings: lintTitleHook(t, script),
-    }));
+    const lintTitle = (t: string) => ({ text: t, warnings: lintTitleHook(t, script) });
+    let titles = best.titles.map(lintTitle);
+    // Passing titles float to the top — the first suggestion should be one
+    // the user can copy without tripping the promise lint.
+    titles = [...titles].sort(
+      (a, b) => a.warnings.length - b.warnings.length, // stable: keeps fused order otherwise
+    );
+    // All candidates failed the lint → one cheap regeneration call, fed the
+    // failing notes so the retry fixes the named problems instead of rerolling
+    // blind (same diagnose-not-reroll principle as the script revise round).
+    // Best-effort: a failed regen keeps the linted originals — visible, never
+    // silent (the warnings still ride every title entry).
+    let titlesRegenerated = false;
+    if (
+      fusionActive &&
+      titles.length > 0 &&
+      titles.every((t) => t.warnings.length > 0)
+    ) {
+      try {
+        const regenOut = await chat(
+          [
+            {
+              role: "system",
+              content:
+                "You write platform titles for short videos. Reply ONLY as JSON: {\"titles\":[\"...\"]}.",
+            },
+            {
+              role: "user",
+              content: [
+                `Script:\n${script.slice(0, 2000)}`,
+                "These title candidates FAILED the consistency lint:",
+                ...titles.flatMap((t) => t.warnings.map((w) => `- “${t.text}”: ${w}`)),
+                `Write ${TITLE_CANDIDATE_COUNT} replacement titles that pass: every number a title states must be delivered beat-for-beat by the script, and the first seconds of the script must overlap the title's words. Same language as the script.`,
+              ].join("\n\n"),
+            },
+          ],
+          { maxTokens: TITLE_REGEN_LLM_MAX_TOKENS },
+        );
+        const obj = parseJsonObject<{ titles?: unknown }>(regenOut);
+        const regenTitles = Array.isArray(obj.titles)
+          ? obj.titles.map((t) => String(t ?? "").trim()).filter(Boolean).slice(0, TITLE_CANDIDATE_COUNT)
+          : [];
+        if (regenTitles.length > 0) {
+          titles = regenTitles.map(lintTitle).sort(
+            (a, b) => a.warnings.length - b.warnings.length,
+          );
+          titlesRegenerated = true;
+        }
+      } catch (err) {
+        // Regen is best-effort — the linted originals ship; the reason is
+        // logged so a dead regen path is diagnosable, never silent.
+        await logActivity({
+          kind: "script",
+          input: subject.slice(0, 120),
+          ok: false,
+          ms: 0,
+          error: `title regen failed: ${err instanceof Error ? err.message : "unknown"}`,
+        });
+      }
+    }
     const beatsOutsideWordBudgetCount = best.via === "fused" ? (best.offBudget ?? 0) : 0;
     // Structural gate is contract-modes-only: explainer users did not opt
     // into a beat contract, so paragraph-count messaging would be noise. The
@@ -558,8 +638,12 @@ export async function POST(req: NextRequest) {
         ...(claimDense ? { claim_dense: true } : {}),
         ...(rankingShapeBlock ? { ranking_shape_block: true } : {}),
         ...(extraQueries.length > 0 ? { keyword_query: videoKeyword.slice(0, 80) } : {}),
-        ...(auditFailureNotes.length > 0 ? { audit_fab_findings: auditFailureNotes.length } : {}),
+        ...(auditFailureNotes.length > 0
+          ? { audit_revise_findings: auditFailureNotes.length }
+          : {}),
         ...(revised && auditFailureNotes.length > 0 ? { audit_revise: true } : {}),
+        ...(promiseDimFailed ? { promise_dim_failed: true, revised_for_promise: revised } : {}),
+        ...(titlesRegenerated ? { titles_regenerated: true } : {}),
         audit_verdict: audit?.verdict ?? "skipped",
         ...(groundAuto ? { ground_auto: true, risk_domains: risk.domains.join(",") } : {}),
       },
@@ -571,7 +655,10 @@ export async function POST(req: NextRequest) {
       terms: best.terms,
       // Title candidates linted against the final script. Each entry's
       // `warnings` is the title↔hook consistency lint, now at script time.
+      // Sorted passing-first; regenerated (with the failing notes as input)
+      // when every fused candidate failed.
       titles,
+      titles_regenerated: titlesRegenerated,
       issues,
       mode,
       variant: best.variantId,

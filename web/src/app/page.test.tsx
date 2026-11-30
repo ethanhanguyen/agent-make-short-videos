@@ -641,4 +641,92 @@ describe("CreatePage fused generation", () => {
     await waitFor(() => screen.getByText(/footage check failed: No stock-footage API key/));
     expect(screen.queryByText(/footage check \(/)).toBeNull();
   });
+
+  it("error-state terms get their own clause — the verdict's arithmetic stays readable", async () => {
+    seedDiscoverResults(idea());
+    probeResponseOverride = {
+      source: "pixabay",
+      source_label: "Pixabay",
+      aspect: "9:16",
+      clip_duration: 4,
+      results: [
+        { term: "city timelapse", state: "ok", clips: 12, usable_durations: [12, 9, 8] },
+        { term: "neon signs", state: "empty", clips: 0 },
+        { term: "flaky term", state: "error", clips: 0, error: "probe failed" },
+      ],
+      empty_terms: ["neon signs"],
+      error_terms: ["flaky term"],
+    };
+    await applyFirstIdea();
+    fireEvent.click(screen.getByRole("button", { name: /Script co-pilot/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Generate script/ }));
+    await waitFor(() => screen.getByText(/footage check \(Pixabay\): 1\/3 terms have vertical clips/));
+    expect(screen.getByText(/empty: neon signs/)).toBeInTheDocument();
+    expect(screen.getByText(/uncheckable \(probe failed\): flaky term/)).toBeInTheDocument();
+  });
+
+  it("broadened terms are adopted and shown — the rewritten set is never silent", async () => {
+    seedDiscoverResults(idea());
+    probeResponseOverride = {
+      source: "pixabay",
+      source_label: "Pixabay",
+      aspect: "9:16",
+      clip_duration: 4,
+      results: [{ term: "laptop typing", state: "ok", clips: 5, usable_durations: [11] }],
+      empty_terms: [],
+      broadened: [
+        { from: "person frustrated laptop typing", to: "laptop typing", clips: 5, rejected: [] },
+      ],
+      terms: ["laptop typing"],
+    };
+    await applyFirstIdea();
+    fireEvent.click(screen.getByRole("button", { name: /Script co-pilot/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Generate script/ }));
+    await waitFor(() =>
+      screen.getByText(/broadened for stock supply: “person frustrated laptop typing” → “laptop typing”/),
+    );
+    // The adopted term is what a subsequent submit sends.
+    fireEvent.click(screen.getByRole("button", { name: /Generate video/ }));
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(
+          ([u, b]) =>
+            String(u).includes("/api/mpt/generate") &&
+            String((b as RequestInit | undefined)?.body ?? "").includes('"video_terms":["laptop typing"]'),
+        ),
+      ).toBe(true),
+    );
+  });
+
+  it("submit-time automatic decisions render as a notice — never silent", async () => {
+    seedDiscoverResults(idea());
+    await applyFirstIdea();
+    fireEvent.click(screen.getByRole("button", { name: /Script co-pilot/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Generate script/ }));
+    await waitFor(() => screen.getByText(/footage check/));
+    // One-shot stub: the NEXT generate call (the submit below) reports the
+    // route's automatic decisions for this task.
+    const prev = fetchMock.getMockImplementation() as
+      (input: RequestInfo | URL) => Promise<Response>;
+    fetchMock.mockImplementationOnce(async (input: RequestInfo | URL) => {
+      if (String(input).includes("/api/mpt/generate")) {
+        return new Response(
+          JSON.stringify({
+            data: { task_id: "t10" },
+            est_display: "$0.00",
+            clip_duration: 2.5,
+            clip_duration_derivation: { narration_seconds: 60, supply_seconds: 15, supply_short: true },
+            source_switched: { from: "pixabay", to: "coverr", reason: "0 vertical clips" },
+            terms_broadened: [{ from: "a b c d", to: "c d", clips: 3, rejected: [] }],
+          }),
+          { headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return prev(input as RequestInfo | URL);
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Generate video/ }));
+    await waitFor(() => screen.getByText(/task switched to Coverr/));
+    expect(screen.getByText(/Clip duration auto: 2.5s \(60s narration, 15s footage supply, supply short\)/)).toBeInTheDocument();
+    expect(screen.getByText(/1 footage term broadened for stock supply/)).toBeInTheDocument();
+  });
 });

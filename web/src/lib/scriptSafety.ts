@@ -178,9 +178,10 @@ export interface ScriptClaim {
 /** Spelled numbers → digit form (the range narration actually uses). */
 const SPELLED_NUMBERS: Record<string, number> = {
   one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8,
-  nine: 9, ten: 10, eleven: 11, twelve: 12, twenty: 20, thirty: 30,
-  forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90,
-  hundred: 100,
+  nine: 9, ten: 10, eleven: 11, twelve: 12, thirteen: 13, fourteen: 14,
+  fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19,
+  twenty: 20, thirty: 30, forty: 40, fifty: 50, sixty: 60, seventy: 70,
+  eighty: 80, ninety: 90, hundred: 100,
 };
 
 const COMMON_PROPER_WORDS = new Set([
@@ -233,7 +234,7 @@ export function extractClaims(script: string): ScriptClaim[] {
   // quality risk as "30 days", so it is extracted with its digit form for
   // pack matching ("30" matches a pack that wrote "30 days").
   const spelledRe =
-    /\b(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred)\s+(hours?|minutes?|seconds?|days?|weeks?|months?|years?|percent|%|people|dollars?|pounds?|miles|km|tons?|million|billion|thousand)\b/gi;
+    /\b(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred)\s+(hours?|minutes?|seconds?|days?|weeks?|months?|years?|percent|%|people|dollars?|pounds?|miles|km|tons?|million|billion|thousand)\b/gi;
   for (let m = spelledRe.exec(script); m; m = spelledRe.exec(script)) {
     const digits = String(SPELLED_NUMBERS[m[1].toLowerCase()] ?? "");
     push("number", m[0], around(m, script), digits || undefined);
@@ -361,22 +362,103 @@ const TITLE_STOPWORDS = new Set([
 ]);
 
 /**
+ * Digit ↔ spelled-word bridge, shared by every count check so a title's
+ * "5" and a script's "five" can never disagree about whether a promise was
+ * kept (the live failure: title "5 rules", script "the five rules" — and
+ * rule five never delivered; the digit lint fired for the wrong reason
+ * while the real gap was the missing beat).
+ */
+export function spelledWordForDigits(digits: string): string | null {
+  const n = Number(digits);
+  if (!Number.isInteger(n)) return null;
+  for (const [word, value] of Object.entries(SPELLED_NUMBERS)) {
+    if (value === n) return word;
+  }
+  return null;
+}
+
+/**
+ * Parse the count a title/subject promises: the first number (digit or
+ * spelled word) that sits directly before a noun ("5 rules", "three
+ * mistakes", "top 7 tools"). Returns the count and the noun it quantifies,
+ * or null when the title makes no numeric list promise.
+ */
+export function parsePromisedCount(
+  title: string,
+): { count: number; noun: string } | null {
+  const m = title.match(
+    /\b(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty)\s+([a-zA-Z]+)\b/,
+  );
+  if (!m) return null;
+  const raw = m[1].toLowerCase();
+  const count = /^\d+$/.test(raw) ? Number(raw) : (SPELLED_NUMBERS[raw] ?? NaN);
+  if (!Number.isInteger(count) || count < 2 || count > 20) return null;
+  return { count, noun: m[2].toLowerCase() };
+}
+
+/** Naive singular for the beat-marker search ("rules" → "rule"); plural
+ *  forms the naive strip mangles ("ways" → "wa") still match via the raw
+ *  noun alternative below. */
+function singularize(noun: string): string {
+  return noun.length > 3 && noun.endsWith("s") ? noun.slice(0, -1) : noun;
+}
+
+/**
+ * Beat-marker count for the promised list noun: how far the script's
+ * numbered enumeration actually reaches ("rule one … rule four" → 4).
+ * Precision-first: only spelled/count-word markers right after the noun are
+ * counted (the phrasing LLM listicles actually produce); a script with NO
+ * markers of the noun returns 0 and the gate stays silent — an unnumbered
+ * script is a structure problem for the mode's own gate, not provable
+ * deception.
+ */
+export function countBeatMarkers(noun: string, script: string): number {
+  const forms = [noun, singularize(noun)].filter((f) => f.length > 2);
+  const words = Object.entries(SPELLED_NUMBERS)
+    .filter(([, v]) => v >= 1 && v <= 20)
+    .map(([w]) => w)
+    .join("|");
+  const markerRe = new RegExp(
+    `\\b(?:${forms.join("|")})\\s+(?:#?\\d{1,2}|${words})\\b`,
+    "gi",
+  );
+  const wordsRev = new Map(Object.entries(SPELLED_NUMBERS).map(([w, v]) => [w, v]));
+  let max = 0;
+  for (const m of script.matchAll(markerRe)) {
+    const token = m[0].split(/\s+/).pop()!.toLowerCase().replace(/^#/, "");
+    const value = /^\d+$/.test(token)
+      ? Number(token)
+      : (wordsRev.get(token) ?? NaN);
+    if (Number.isInteger(value) && value >= 1 && value <= 20) max = Math.max(max, value);
+  }
+  return max;
+}
+
+/**
  * Title consistency lint: the hook (first seconds of narration) must deliver
  * what the title promised, or YouTube counts it as a deceptive practice.
- * Checks (a) every number in the title appears in the script, and (b) enough
- * of the title's content words appear in the hook region. Warnings only —
- * a human judges phrasing better than any regex.
+ * Checks (a) every number in the title appears in the script (digit OR
+ * spelled-out form), (b) enough of the title's content words appear in the
+ * hook region, (c) ranking-shape titles get an actual ordering, and (d) a
+ * numeric list promise ("5 rules") is actually delivered beat-for-beat.
+ * Warnings only — a human judges phrasing better than any regex.
  */
 export function lintTitleHook(title: string, script: string): string[] {
   const warnings: string[] = [];
   if (!title.trim() || !script.trim()) return warnings;
 
-  // (a) numbers promised in the title must exist in the script.
+  // (a) numbers promised in the title must exist in the script — either as
+  // digits or as the spelled word ("5" kept by "the five rules").
   const titleNums = title.match(/\d[\d,.]*/g) ?? [];
   const scriptNorm = normalize(script);
   for (const n of titleNums) {
     const digits = n.replace(/[^\d]/g, "");
-    if (digits && !scriptNorm.includes(digits)) {
+    const spelled = spelledWordForDigits(digits);
+    const digitsPresent = digits && scriptNorm.includes(digits);
+    const spelledPresent = spelled
+      ? new RegExp(`\\b${spelled}\\b`).test(scriptNorm)
+      : false;
+    if (digits && !digitsPresent && !spelledPresent) {
       warnings.push(
         `Title promises “${n}” but the script never says it — either work it in or change the title (deceptive-practices risk).`,
       );
@@ -408,6 +490,21 @@ export function lintTitleHook(title: string, script: string): string[] {
     warnings.push(
       "Title promises a ranking, but the script never orders anything — rank the entries (worst to best) or change the title (deceptive-practices risk).",
     );
+  }
+
+  // (d) numeric list promise: "5 rules" must actually walk through five
+  // numbered beats. The audit can catch this too (deception category), but
+  // the deterministic gate runs on every candidate and every title — free,
+  // instant, and it feeds the revise loop's failure list.
+  const promise = parsePromisedCount(title);
+  if (promise) {
+    const delivered = countBeatMarkers(promise.noun, script);
+    if (delivered > 0 && delivered < promise.count) {
+      const singular = singularize(promise.noun);
+      warnings.push(
+        `Title promises ${promise.count} ${promise.noun} but the script only delivers ${delivered} — add the missing ${singular}${promise.count - delivered === 1 ? "" : "s"} or change the count in the title (deceptive-practices risk).`,
+      );
+    }
   }
   return warnings;
 }

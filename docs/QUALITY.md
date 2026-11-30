@@ -91,4 +91,6 @@ Robotic feel is mostly **script rhythm**, not voice quality — fix the writing 
 ## Pre-flight checklist (30 seconds)
 
 1. Script reads clean and has a hook → 2. Terms are visual, not abstract →
-3. Voice matches language → 4. Clip duration 3–5 s → 5. Generate.
+3. Voice matches language → 4. Clip duration on "auto" (derived from the
+   narration length and the footage check's measured supply; pin a value in
+   Advanced to override) → 5. Generate.

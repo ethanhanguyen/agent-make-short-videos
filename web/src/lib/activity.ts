@@ -18,6 +18,7 @@ export interface ActivityEntry {
     | "script"
     | "terms"
     | "generate"
+    | "config_reload"
     | "research"
     | "social"
     | "preview"

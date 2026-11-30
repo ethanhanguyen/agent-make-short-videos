@@ -88,6 +88,9 @@ export interface GenerateTaskRequest {
    *  similarity preflight excludes its own snapshot, else an edited
    *  re-render would always self-match at 100%. */
   source_task_id?: string;
+  /** App-only marker (never forwarded): clip duration is on "auto" — the
+   *  server derives it from narration length + live footage supply. */
+  clip_duration_auto?: boolean;
 }
 
 /** Non-fatal engine warning (app/services/task.py — e.g. BGM fallback). */
@@ -184,6 +187,18 @@ export const mpt = {
       method: "POST",
       body: JSON.stringify(body),
     });
+  },
+
+  /** Reload config.toml into the running engine's memory. The engine reads
+   *  its config at import only (app/config/config.py module-level dicts), so
+   *  a key written by the web settings route was invisible to every task the
+   *  engine then ran — the "engine says key not set while config.toml has it"
+   *  live failure. The reload endpoint re-reads the file in-process. */
+  reloadConfig() {
+    return engineFetch<{ data: { reloaded: boolean; app_keys: number } }>(
+      "/api/v1/config/reload",
+      { method: "POST" },
+    );
   },
 
   /** Generate a narration script only (LLM), no video task. */

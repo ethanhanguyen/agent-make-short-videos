@@ -5,7 +5,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 // resolution rules as the submit preflight, so "probe says ok" keeps
 // predicting "materials stage finds clips".
 
-vi.mock("@/lib/footage", () => ({ probeIdeas: vi.fn() }));
+vi.mock("@/lib/footage", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/footage")>()),
+  probeIdeas: vi.fn(),
+  probeWithBroadening: vi.fn(),
+}));
 vi.mock("@/lib/activity", () => ({ logActivity: vi.fn() }));
 vi.mock("@/lib/config", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/config")>()),
@@ -20,11 +24,12 @@ vi.mock("@/lib/config", async (importOriginal) => ({
 
 import { POST } from "./route";
 import type { NextRequest } from "next/server";
-import { probeIdeas } from "@/lib/footage";
+import { probeIdeas, probeSource, probeWithBroadening } from "@/lib/footage";
 import { readEngineConfig, sourceKeyStatusFrom } from "@/lib/config";
 import { logActivity } from "@/lib/activity";
 
 const probeMock = vi.mocked(probeIdeas);
+const broadeningMock = vi.mocked(probeWithBroadening);
 const cfgMock = vi.mocked(readEngineConfig);
 const statusMock = vi.mocked(sourceKeyStatusFrom);
 const log = vi.mocked(logActivity);
@@ -57,7 +62,7 @@ describe("probe-terms route", () => {
   it("probes every term against the resolved keyed source and reports per-term results", async () => {
     probeMock.mockResolvedValue({
       probes: new Map([
-        ["city skyline timelapse", { state: "ok", clips: 12, term: "city skyline timelapse" }],
+        ["city skyline timelapse", { state: "ok", clips: 12, term: "city skyline timelapse", usableDurations: [12, 9] }],
         ["neon signs", { state: "empty", clips: 0, term: "neon signs" }],
       ]),
       failures: [],
@@ -66,22 +71,84 @@ describe("probe-terms route", () => {
     const json = await res.json();
     expect(json.source).toBe("pexels");
     expect(json.results).toEqual([
-      { term: "city skyline timelapse", state: "ok", clips: 12 },
+      { term: "city skyline timelapse", state: "ok", clips: 12, usable_durations: [12, 9] },
       { term: "neon signs", state: "empty", clips: 0 },
     ]);
     expect(json.empty_terms).toEqual(["neon signs"]);
+    expect(json.error_terms).toEqual([]);
+    // The probe floor is the clip duration in use (engine parity): the
+    // request's clip_duration, or the app default when unset.
     expect(probeMock).toHaveBeenCalledWith(
       ["city skyline timelapse", "neon signs"],
       "pexels",
       "px-key",
       "9:16",
+      4,
     );
+    expect(json.clip_duration).toBe(4);
     expect(log).toHaveBeenCalledWith(
       expect.objectContaining({
         kind: "probe",
-        meta: expect.objectContaining({ preflight: "copilot_probe", usable: 1, empty: 1 }),
+        meta: expect.objectContaining({
+          preflight: "copilot_probe",
+          usable: 1,
+          empty: 1,
+          probe_clip_duration: 4,
+        }),
       }),
     );
+  });
+
+  it("a duration-aware request filters the probe with the caller's clip duration", async () => {
+    probeMock.mockResolvedValue({ probes: new Map([["t", { state: "ok", clips: 1, term: "t" }]]), failures: [] });
+    await POST(req({ terms: ["t"], clip_duration: 6 }));
+    expect(probeMock.mock.calls[0][4]).toBe(6);
+  });
+
+  it("an empty term is broadened through the ladder and the replacement adopted", async () => {
+    probeMock
+      // initial pass: "person frustrated laptop typing" empty
+      .mockResolvedValueOnce({
+        probes: new Map([["person frustrated laptop typing", { state: "empty", clips: 0, term: "person frustrated laptop typing" }]]),
+        failures: [],
+      })
+      // final pass over the rewritten set: the broadened term has supply
+      .mockResolvedValueOnce({
+        probes: new Map([["laptop typing", { state: "ok", clips: 5, term: "laptop typing", usableDurations: [11] }]]),
+        failures: [],
+      });
+    broadeningMock.mockResolvedValue({
+      from: "person frustrated laptop typing",
+      to: "laptop typing",
+      result: { state: "ok", clips: 5, term: "laptop typing", usableDurations: [11] },
+      rejected: [{ term: "frustrated laptop typing", clips: 0 }],
+    });
+    const json = await (
+      await POST(req({ terms: ["person frustrated laptop typing"], video_subject: "t" }))
+    ).json();
+    expect(json.terms).toEqual(["laptop typing"]);
+    expect(json.broadened).toEqual([
+      { from: "person frustrated laptop typing", to: "laptop typing", clips: 5, rejected: ["frustrated laptop typing"] },
+    ]);
+    expect(json.results).toEqual([
+      { term: "laptop typing", state: "ok", clips: 5, usable_durations: [11] },
+    ]);
+    expect(json.empty_terms).toEqual([]);
+    expect(log).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: "probe",
+        meta: expect.objectContaining({ broadened: expect.stringContaining("->") }),
+      }),
+    );
+  });
+
+  it("a probe FAILURE never triggers broadening (failure ≠ empty evidence)", async () => {
+    probeMock.mockResolvedValue({ probes: new Map(), failures: ["t"] });
+    const json = await (await POST(req({ terms: ["t"], video_subject: "t" }))).json();
+    expect(json.terms).toEqual(["t"]); // untouched
+    expect(json.broadened).toBeUndefined();
+    expect(json.results[0]).toMatchObject({ state: "error" });
+    expect(broadeningMock).not.toHaveBeenCalled();
   });
 
   it("an explicit source selection is respected", async () => {

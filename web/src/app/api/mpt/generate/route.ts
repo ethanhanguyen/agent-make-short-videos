@@ -10,13 +10,15 @@ import {
   sourceKeyField,
   sourceKeyStatusFrom,
 } from "@/lib/config";
-import { probeIdeas, type ProbeAspect, type ProbeSource } from "@/lib/footage";
+import { probeIdeas, probeSource, probeWithBroadening, deriveClipDuration, type ClipDurationDerivation, type ProbeAspect, type ProbeSource } from "@/lib/footage";
 import {
   SOURCE_LABELS,
   ENGINE_RESTART_NOTE,
   FOOTAGE_PROBE_TERMS_CAP,
   STOCK_SOURCES,
+  STOCK_SOURCE_PREFERENCE,
   DEFAULT_VIDEO_SOURCE,
+  VIDEO_MIN_SOURCE_DURATION_S,
 } from "@/lib/constants";
 import { recordTask, readTaskIndex } from "@/lib/tasksIndex";
 import { lintFabricatedPersona, scanScriptSafety } from "@/lib/scriptSafety";
@@ -75,6 +77,10 @@ const ALLOWED_KEYS = new Set([
   // re-rendered — the similarity preflight must exclude it, or an edited
   // re-render would always self-match at 100%.
   "source_task_id",
+  // App-only marker (never forwarded): the client left clip duration on
+  // "auto" — the server derives it from the script length + the live footage
+  // probe (pacing ceiling, supply floor) instead of a fixed number.
+  "clip_duration_auto",
 ]);
 
 function toBool(v: unknown): boolean {
@@ -101,6 +107,7 @@ export async function POST(req: NextRequest) {
 
     // Server-side guardrails on the fields that can get expensive.
     const video_count = Math.min(Math.max(Number(body.video_count) || 1, 1), 5);
+    const voiceRate = Number(body.voice_rate) || undefined;
     const video_clip_duration = Math.min(
       Math.max(Number(body.video_clip_duration) || 5, 1),
       15,
@@ -239,6 +246,20 @@ export async function POST(req: NextRequest) {
     // failures never block, they log. Stock-only (STOCK_SOURCES): AI-generation
     // sources create footage on demand, so "empty" is impossible there and
     // probing them would be a programming error (probeSource throws).
+    //
+    // Two upgrades ride the same single probe pass (free API calls):
+    // - Adaptive clip duration (clip_duration_auto): the cut length is
+    //   derived from narration length (pacing) + the probe's measured supply
+    //   (sources shorter than a cut are discarded by the engine's search, so
+    //   a big cut shrinks the catalog) — see lib/footage.ts deriveClipDuration.
+    // - Demand shaping + elastic supply: empty terms are rewritten through
+    //   the deterministic broadening ladder; if a term stays empty everywhere,
+    //   the source auto-fails-over to the next keyed stock source instead of
+    //   *advising* a manual switch.
+    let clipDurationDerivation: ClipDurationDerivation | null = null;
+    let sourceSwitched: { from: string; to: string; reason: string } | null = null;
+    const termsBroadened: { from: string; to: string; clips: number; rejected: string[] }[] = [];
+    const clipAuto = body.clip_duration_auto === true;
     if (
       status.gated &&
       status.keyPresent &&
@@ -258,51 +279,147 @@ export async function POST(req: NextRequest) {
       // Every submitted term is probed — the old 3-term cap left terms 4..N
       // silently unprobed, so a keyed-but-empty term could still reach the
       // materials stage. Cap = the UI's own terms ceiling (free API calls).
-      const probeTerms = rawTerms.slice(0, FOOTAGE_PROBE_TERMS_CAP);
+      let probeTerms = rawTerms.slice(0, FOOTAGE_PROBE_TERMS_CAP);
+      // Probe floor = the engine's own search floor (after the relaxed
+      // prefilter: min(clip duration, config floor)). In auto mode the final
+      // clip duration is derived AFTER this probe and is always ≥ the pacing
+      // floor (> the engine floor), so the floor value is stable here.
+      const probeFloor = clipAuto
+        ? VIDEO_MIN_SOURCE_DURATION_S
+        : Math.min(video_clip_duration, VIDEO_MIN_SOURCE_DURATION_S);
       if (apiKey && probeTerms.length > 0) {
-        const { probes, failures } = await probeIdeas(
+        let { probes, failures } = await probeIdeas(
           probeTerms,
           effectiveSource as ProbeSource,
           apiKey,
           aspect,
+          probeFloor,
         );
+        const probeTerm = (t: string) =>
+          probeSource(t, effectiveSource as ProbeSource, apiKey, aspect, undefined, probeFloor);
+        // Broaden empty terms (demand shaping) and adopt the replacements.
+        for (const term of [...probeTerms]) {
+          const p = probes.get(term);
+          if (!p || p.state !== "empty") continue;
+          const outcome = await probeWithBroadening(term, probeTerm);
+          if (!outcome || outcome.to === term) continue;
+          termsBroadened.push({
+            from: term,
+            to: outcome.to,
+            clips: outcome.result.clips,
+            rejected: outcome.rejected.map((r) => r.term),
+          });
+          probeTerms = probeTerms.map((t) => (t === term ? outcome.to : t));
+          probes = new Map(probes);
+          probes.set(outcome.to, outcome.result);
+        }
+        if (termsBroadened.length > 0) {
+          // The engine searches the task's own terms — the broadened set is
+          // what must be submitted, and the UI is told (response field).
+          params.video_terms = probeTerms;
+        }
+        // Adaptive clip duration: pacing ideal from the narration length,
+        // then walk down until the probed supply covers it. Needs a script
+        // (the master timeline) and at least one probed term.
+        const narrationSeconds = typeof params.video_script === "string" && params.video_script.trim()
+          ? estimateNarrationSeconds(params.video_script, { voiceRate })
+          : 0;
+        const usableDurations = probeTerms.flatMap(
+          (t) => probes.get(t)?.usableDurations ?? [],
+        );
+        if (clipAuto && narrationSeconds > 0 && usableDurations.length > 0) {
+          clipDurationDerivation = deriveClipDuration(narrationSeconds, usableDurations);
+          params.video_clip_duration = clipDurationDerivation.value;
+        }
         const probed = probeTerms.filter((t) => probes.has(t));
         const empty = probed.filter((t) => (probes.get(t)?.clips ?? 0) === 0);
         const usable = probed.filter((t) => (probes.get(t)?.clips ?? 0) > 0);
         if (probed.length === probeTerms.length && usable.length === 0) {
-          const label = SOURCE_LABELS[effectiveSource] ?? effectiveSource;
-          const alt = status.alternative
-            ? ` Switch the material source to ${SOURCE_LABELS[status.alternative] ?? status.alternative}, which is configured`
-            : " Switch the material source or broaden the footage terms.";
-          const message = `0 vertical clips found on ${label} for your footage terms (${probeTerms.join(", ")}).${alt}`;
-          await logActivity({
-            kind: "probe",
-            input: subject.slice(0, 120),
-            ok: false,
-            ms: Date.now() - started,
-            error: `terms preflight: all ${probed.length} terms empty on ${effectiveSource}`,
-            meta: { source: effectiveSource, terms: probeTerms.join(" | ").slice(0, 200), preflight: "terms" },
-          });
-          return NextResponse.json({ error: message }, { status: 400 });
+          // Every term empty on the resolved source — auto-failover: probe
+          // the other keyed stock sources (broadened terms, same floor). The
+          // first source with any supply wins; the switch is returned to the
+          // UI and logged. Only a total outage (no keyed source with clips)
+          // blocks the submit.
+          for (const alt of STOCK_SOURCE_PREFERENCE) {
+            if (alt === effectiveSource) continue;
+            const altStatus = sourceKeyStatusFrom(cfg, alt);
+            if (!altStatus.keyPresent) continue;
+            const altKey = (cfg[sourceKeyField(alt) as keyof typeof cfg] as string | undefined)
+              ?.split(",")[0]
+              ?.trim() ?? "";
+            if (!altKey) continue;
+            const altRun = await probeIdeas(probeTerms, alt as ProbeSource, altKey, aspect, probeFloor);
+            const altUsable = probeTerms.filter(
+              (t) => (altRun.probes.get(t)?.clips ?? 0) > 0,
+            ).length;
+            if (altUsable > 0) {
+              params.video_source = alt;
+              sourceSwitched = {
+                from: effectiveSource,
+                to: alt,
+                reason: `0 vertical clips on ${SOURCE_LABELS[effectiveSource] ?? effectiveSource} for the footage terms; ${SOURCE_LABELS[alt] ?? alt} has ${altUsable}/${probeTerms.length} usable`,
+              };
+              break;
+            }
+          }
+          if (!sourceSwitched) {
+            const label = SOURCE_LABELS[effectiveSource] ?? effectiveSource;
+            const alt = status.alternative
+              ? ` Switch the material source to ${SOURCE_LABELS[status.alternative] ?? status.alternative}, which is configured`
+              : " Switch the material source or broaden the footage terms.";
+            const message = `0 vertical clips found on ${label} for your footage terms (${probeTerms.join(", ")}).${alt}`;
+            await logActivity({
+              kind: "probe",
+              input: subject.slice(0, 120),
+              ok: false,
+              ms: Date.now() - started,
+              error: `terms preflight: all ${probed.length} terms empty on ${effectiveSource} (failover probed: ${STOCK_SOURCE_PREFERENCE.filter((s) => s !== effectiveSource).join(",")})`,
+              meta: { source: effectiveSource, terms: probeTerms.join(" | ").slice(0, 200), preflight: "terms" },
+            });
+            return NextResponse.json({ error: message }, { status: 400 });
+          }
         }
-        if (failures.length > 0 || empty.length > 0) {
+        if (failures.length > 0 || empty.length > 0 || termsBroadened.length > 0 || sourceSwitched) {
           await logActivity({
             kind: "probe",
             input: subject.slice(0, 120),
-            ok: usable.length > 0,
+            ok: usable.length > 0 || Boolean(sourceSwitched),
             ms: Date.now() - started,
             ...(failures.length > 0
               ? { error: `terms probe failed for ${failures.length}/${probeTerms.length} terms` }
               : {}),
             meta: {
-              source: effectiveSource,
+              source: params.video_source,
               preflight: "terms",
               usable: usable.length,
               empty: empty.length,
               failed: failures.length,
+              probe_floor_s: probeFloor,
+              ...(clipDurationDerivation
+                ? {
+                    clip_duration: clipDurationDerivation.value,
+                    narration_s: clipDurationDerivation.narrationSeconds,
+                    supply_s: clipDurationDerivation.supplySeconds,
+                    supply_short: clipDurationDerivation.supplyShort,
+                  }
+                : {}),
+              ...(termsBroadened.length > 0
+                ? {
+                    broadened: termsBroadened
+                      .map((b) => `${b.from} -> ${b.to} (${b.clips})`)
+                      .join(" | ")
+                      .slice(0, 200),
+                  }
+                : {}),
+              ...(sourceSwitched ? { failed_over_to: sourceSwitched.to } : {}),
             },
           });
         }
+      } else if (clipAuto) {
+        // No probe possible (no key/terms) — derivation stays null and the
+        // submitted value is the client's own (clamped). Recorded so the
+        // "why didn't clip duration adapt" question has an answer.
+        clipDurationDerivation = null;
       }
     }
 
@@ -443,14 +560,16 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    // Pre-flight cost estimate + accrual record
+    // Pre-flight cost estimate + accrual record — the EFFECTIVE clip duration
+    // (derived when auto) is what the engine will run with.
+    const effectiveClipDuration = Number(params.video_clip_duration);
     const pricing = await readPricing();
     const llm = await resolveLlmEndpoint();
     const script = typeof params.video_script === "string" ? params.video_script : "";
     const est = estimateTaskCost(
       {
         video_source: params.video_source,
-        video_clip_duration,
+        video_clip_duration: effectiveClipDuration,
         paragraph_number: params.paragraph_number,
         video_count,
         narration_seconds: script ? estimateNarrationSeconds(script) : undefined,
@@ -522,6 +641,17 @@ export async function POST(req: NextRequest) {
         // script path depends on it — task.py:373 uses video_script_prompt
         // only when video_script is empty).
         context_hint: Boolean(body.context_hint),
+        clip_duration: effectiveClipDuration,
+        ...(clipDurationDerivation
+          ? {
+              clip_duration_auto: true,
+              clip_narration_s: clipDurationDerivation.narrationSeconds,
+              clip_supply_s: clipDurationDerivation.supplySeconds,
+              clip_supply_short: clipDurationDerivation.supplyShort,
+            }
+          : {}),
+        ...(sourceSwitched ? { source_switched: `${sourceSwitched.from}->${sourceSwitched.to}` } : {}),
+        ...(termsBroadened.length > 0 ? { terms_broadened: termsBroadened.length } : {}),
         ...(safetyStyle > 0 ? { safety_style: safetyStyle } : {}),
       },
     });
@@ -534,6 +664,20 @@ export async function POST(req: NextRequest) {
       // upload checklist) — always present when a script was submitted, so
       // the UI can surface every check the run passed or tripped.
       safety_preflight: preflight,
+      // Adaptive-settings outcomes — the UI renders each so an automatic
+      // decision is never silent.
+      clip_duration: effectiveClipDuration,
+      ...(clipDurationDerivation
+        ? {
+            clip_duration_derivation: {
+              narration_seconds: clipDurationDerivation.narrationSeconds,
+              supply_seconds: clipDurationDerivation.supplySeconds,
+              supply_short: clipDurationDerivation.supplyShort,
+            },
+          }
+        : {}),
+      ...(sourceSwitched ? { source_switched: sourceSwitched } : {}),
+      ...(termsBroadened.length > 0 ? { terms_broadened: termsBroadened } : {}),
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : "engine request failed";

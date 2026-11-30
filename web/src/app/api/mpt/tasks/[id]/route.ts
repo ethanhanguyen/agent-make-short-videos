@@ -4,6 +4,7 @@ import { readEngineConfig, sourceKeyField, sourceKeyStatus } from "@/lib/config"
 import { probeIdeas, type ProbeAspect, type ProbeSource } from "@/lib/footage";
 import { readTaskIndex } from "@/lib/tasksIndex";
 import { logActivity } from "@/lib/activity";
+import { FOOTAGE_PROBE_TERMS_CAP } from "@/lib/constants";
 
 export const dynamic = "force-dynamic";
 
@@ -35,6 +36,8 @@ async function enrichMaterialFailure(
   // Live verification — only for keyed sources (a missing key is already
   // unambiguous) and only once per task per process.
   let live: "ok" | "empty" | "failed" | undefined;
+  let usableCount = 0;
+  let termsProbed = 0;
   if (status.keyPresent && !verifiedTasks.has(taskId)) {
     verifiedTasks.add(taskId);
     const started = Date.now();
@@ -44,19 +47,39 @@ async function enrichMaterialFailure(
         ?.split(",")[0]
         ?.trim() ?? "";
       const entry = (await readTaskIndex())[taskId];
-      const term = (entry?.terms?.[0] || entry?.subject || "").trim().slice(0, 60);
       const aspect = (["9:16", "16:9", "1:1"].includes(entry?.aspect ?? "")
         ? entry?.aspect
         : "9:16") as ProbeAspect;
+      // ALL the task's terms, not just the first: the verify verdict must
+      // mirror the preflight's own semantics (usable > 0). The live case:
+      // verifying only terms[0] — which happened to be an empty term —
+      // produced "0 vertical clips found" when other terms had footage, and
+      // the hint blamed the catalog instead of the stale engine config.
+      const terms = (entry?.terms ?? [])
+        .map((t) => String(t).trim())
+        .filter(Boolean)
+        .slice(0, FOOTAGE_PROBE_TERMS_CAP);
+      const term = terms[0] || (entry?.subject || "").trim().slice(0, 60);
+      const verifyTerms = terms.length > 0 ? terms : [term];
       if (apiKey && term) {
         const { probes, failures } = await probeIdeas(
-          [term],
+          verifyTerms,
           source as ProbeSource,
           apiKey,
           aspect,
         );
-        const p = probes.get(term);
-        live = p ? (p.clips > 0 ? "ok" : "empty") : failures.length > 0 ? "failed" : undefined;
+        const usable = verifyTerms.filter((t) => (probes.get(t)?.clips ?? 0) > 0).length;
+        const probed = verifyTerms.filter((t) => probes.has(t)).length;
+        usableCount = usable;
+        termsProbed = probed;
+        live =
+          probed === 0
+            ? failures.length > 0
+              ? "failed"
+              : undefined
+            : usable > 0
+              ? "ok"
+              : "empty";
       }
     } catch {
       live = "failed";
@@ -67,7 +90,12 @@ async function enrichMaterialFailure(
       ok: live !== "failed",
       ms: Date.now() - started,
       ...(live === "failed" ? { error: "live verification probe failed" } : {}),
-      meta: { source, verify: live ?? "skipped" },
+      meta: {
+        source,
+        verify: live ?? "skipped",
+        terms_probed: termsProbed,
+        ...(live !== undefined ? { usable_terms: usableCount } : {}),
+      },
     });
   }
 

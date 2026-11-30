@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  countBeatMarkers,
   extractClaims,
   factLint,
   lintFabricatedPersona,
   lintTitleHook,
+  parsePromisedCount,
   scanScriptSafety,
 } from "./scriptSafety";
 
@@ -258,5 +260,98 @@ describe("lintTitleHook", () => {
   it("returns nothing on missing inputs", () => {
     expect(lintTitleHook("", "script text")).toHaveLength(0);
     expect(lintTitleHook("title", "")).toHaveLength(0);
+  });
+
+  it("accepts the spelled-out form of a title's digit (5 kept by “the five rules”)", () => {
+    const warnings = lintTitleHook(
+      "5 rules beginners skip when using AI tools",
+      "Beginners skip the five rules that make AI tools actually work. Here they are, one by one.",
+    );
+    expect(warnings.some((w) => w.includes("never says it"))).toBe(false);
+  });
+
+  it("still flags a digit promise with neither spelling present", () => {
+    const warnings = lintTitleHook(
+      "The 1943 raid that changed everything",
+      "The raid started at dawn. Nobody expected what came next.",
+    );
+    expect(warnings.some((w) => w.includes("1943"))).toBe(true);
+  });
+});
+
+describe("lintTitleHook — numeric list promise (beat-count gate)", () => {
+  const fiveRulesScript = [
+    "Beginners skip the five rules that make AI tools actually work. These are the rules the people getting real results follow.",
+    "Rule one, say what you actually want. Rule two, give it context. Rule three, push back on the first draft. Rule four, give it one job at a time. Rule five, iterate until it fits.",
+  ].join("\n\n");
+
+  it("passes when the script delivers every promised beat", () => {
+    const warnings = lintTitleHook("5 rules beginners skip when using AI tools", fiveRulesScript);
+    expect(warnings.some((w) => w.includes("only delivers"))).toBe(false);
+  });
+
+  it("flags a script that delivers fewer beats than the title promised (the live rule-five failure)", () => {
+    const fourRules = fiveRulesScript.replace(
+      " Rule five, iterate until it fits.",
+      "",
+    );
+    const warnings = lintTitleHook("5 rules beginners skip when using AI tools", fourRules);
+    const beat = warnings.find((w) => w.includes("only delivers"));
+    expect(beat).toBeTruthy();
+    expect(beat).toContain("promises 5");
+    expect(beat).toContain("delivers 4");
+  });
+
+  it("accepts spelled beat markers (rule one … rule five)", () => {
+    // Same script shape with capitalized variety and mixed case.
+    const warnings = lintTitleHook("three habits of calm people", [
+      "Three habits separate calm people from everyone else, and the first one costs nothing.",
+      "Habit one, breathe before you answer. Habit two, name the feeling. Habit three, close the loop the same day.",
+    ].join("\n\n"));
+    expect(warnings.some((w) => w.includes("only delivers"))).toBe(false);
+  });
+
+  it("stays silent when the script has NO beat markers (structure's job, not provable deception)", () => {
+    const warnings = lintTitleHook(
+      "5 rules beginners skip when using AI tools",
+      "Beginners skip the five rules that make AI tools actually work. Here is the whole story of one such beginner.",
+    );
+    expect(warnings.some((w) => w.includes("only delivers"))).toBe(false);
+  });
+
+  it("ignores titles with no numeric promise", () => {
+    expect(
+      lintTitleHook(
+        "Why Your AI Outputs Feel Generic",
+        fiveRulesScript,
+      ).some((w) => w.includes("only delivers")),
+    ).toBe(false);
+  });
+
+  it("never fires on markers beyond the promised count", () => {
+    // Title says 3, script walks to rule five — overshoot is not deception.
+    const warnings = lintTitleHook(
+      "3 rules of better prompts",
+      "Three rules make prompts work, and the third one is the one people skip.",
+      // no markers → silent per the precision-first contract
+    );
+    expect(warnings.some((w) => w.includes("only delivers"))).toBe(false);
+  });
+});
+
+describe("parsePromisedCount + countBeatMarkers", () => {
+  it("parses digit and spelled counts with their noun", () => {
+    expect(parsePromisedCount("5 rules beginners skip")).toEqual({ count: 5, noun: "rules" });
+    expect(parsePromisedCount("three mistakes every cook makes")).toEqual({ count: 3, noun: "mistakes" });
+    expect(parsePromisedCount("top 7 ai tools")).toEqual({ count: 7, noun: "ai" });
+    expect(parsePromisedCount("Why Your AI Outputs Feel Generic")).toBeNull();
+    expect(parsePromisedCount("1 rule only")).toBeNull(); // < 2 is not a list promise
+  });
+
+  it("counts the highest reached marker index", () => {
+    expect(countBeatMarkers("rules", "Rule one. Rule two. Rule three.")).toBe(3);
+    expect(countBeatMarkers("rules", "Rule one. Rule two. Rule Five.")).toBe(5);
+    expect(countBeatMarkers("rules", "no markers here")).toBe(0);
+    expect(countBeatMarkers("mistake", "Mistake 1, mistake 2, mistake #3")).toBe(3);
   });
 });

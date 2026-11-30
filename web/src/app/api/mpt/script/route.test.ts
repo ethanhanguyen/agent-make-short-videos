@@ -410,3 +410,184 @@ describe("script route fused generation", () => {
     expect(meta.revised).toBeUndefined(); // winner ships unchanged
   });
 });
+
+// ── Revise-loop triggers (the live "rule five missing" failure) ─────────────
+// Paragraph shapes honor the narrative structure gate: 3 beats × 40–80 words,
+// 40–90s narration, hook ≤ 140 chars, and the first two sentences overlap the
+// subject's content words so the ONLY promise failure is the missing rule.
+
+const FOUR_RULE_PARAGRAPHS = [
+  "Beginners skip the five rules that make AI tools actually work, and then they close the tab calling the tool overhyped. These are the rules the people getting real results follow, and almost every beginner skips at least three of them on day one.",
+  "Rule one, say what you actually want. Not write about marketing, but write a short email to my landlord asking for two extra weeks on rent. The model cannot see your head, so vague prompts get you vague text. Rule two, give it context. Tell it who you are, who is reading, and what good looks like.",
+  "Rule three is where most people quit. The first answer is a draft, not a final product. Push back on it and ask for shorter, warmer, more specific. Rule four, give it one job at a time, because five asks in one prompt get five mediocre things.",
+];
+const FOUR_RULE_SUBJECT = "5 rules beginners skip when using AI tools";
+const FOUR_RULE_SCRIPT = FOUR_RULE_PARAGRAPHS.join("\n\n");
+const FIVE_RULE_SCRIPT = FOUR_RULE_SCRIPT.replace(
+  "get five mediocre things.",
+  "get five mediocre things. Rule five, iterate until it fits, because the second draft is where the results start.",
+);
+// Equal-score revision: fixes the promise dim but adds 3 em dashes (style
+// dim fails) → still exactly 80 — isolates the equal-score ship rule.
+const FIVE_RULE_STYLE_HIT = FIVE_RULE_SCRIPT.replace(
+  "the second draft is where the results start.",
+  "the second draft is where — again — and again — the results start.",
+);
+
+describe("script route revise-loop triggers", () => {
+  beforeEach(() => {
+    audit.mockResolvedValue({ verdict: "ok", findings: [] });
+  });
+
+  it("a deception audit finding triggers the revise round even at the accept threshold", async () => {
+    generateScript.mockResolvedValueOnce({ data: { video_script: FOUR_RULE_SCRIPT } });
+    generateScript.mockResolvedValueOnce({ data: { video_script: FIVE_RULE_SCRIPT } });
+    audit.mockResolvedValue({
+      verdict: "warn",
+      findings: [
+        { category: "deception", note: "The title promises five rules, but the script delivers only four." },
+      ],
+    });
+    const res = await POST(req({ video_subject: FOUR_RULE_SUBJECT, paragraph_number: 3 }));
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.revised).toBe(true); // the deception fix was adopted
+    expect(generateScript).toHaveBeenCalledTimes(2); // candidate + revise
+    const meta = log.mock.calls[0][0].meta as Record<string, unknown>;
+    expect(meta.audit_revise).toBe(true);
+    expect(meta.audit_revise_findings).toBe(1);
+  });
+
+  it("a failed promise dimension triggers revise at score 80 (deceptive-practices risk)", async () => {
+    // Subject promises 5 rules; script delivers beat markers up to "rule
+    // four" → the deterministic beat-count gate fails the promise dim at a
+    // score of exactly 80 — the old threshold shipped this unchanged.
+    generateScript.mockResolvedValueOnce({ data: { video_script: FOUR_RULE_SCRIPT } });
+    generateScript.mockResolvedValueOnce({ data: { video_script: FIVE_RULE_SCRIPT } });
+    const res = await POST(req({ video_subject: FOUR_RULE_SUBJECT, paragraph_number: 3 }));
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.revised).toBe(true);
+    const meta = log.mock.calls[0][0].meta as Record<string, unknown>;
+    expect(meta.promise_dim_failed).toBe(true);
+    expect(meta.revised_for_promise).toBe(true);
+    // The adopted revision actually delivers five beat markers.
+    expect(json.script).toContain("Rule five");
+  });
+
+  it("an equal-score revision that fixes the promise dim IS adopted", async () => {
+    // Revision scores 80 as well (promise fixed, style dim now failing):
+    // equal score + promise dim passing → adopted. The old ship-rule kept
+    // the first winner at equal scores, shipping the broken promise anyway.
+    generateScript.mockResolvedValueOnce({ data: { video_script: FOUR_RULE_SCRIPT } });
+    generateScript.mockResolvedValueOnce({ data: { video_script: FIVE_RULE_STYLE_HIT } });
+    const res = await POST(req({ video_subject: FOUR_RULE_SUBJECT, paragraph_number: 3 }));
+    const json = await res.json();
+    expect(json.revised).toBe(true);
+    expect(json.script).toContain("Rule five");
+    expect(json.scorecard.score).toBe(80);
+    const promiseDim = json.scorecard.dims.find((d: { id: string }) => d.id === "promise");
+    expect(promiseDim.pass).toBe(true);
+  });
+
+  it("a strictly worse revision does not ship (the winner stays)", async () => {
+    generateScript.mockResolvedValueOnce({ data: { video_script: FOUR_RULE_SCRIPT } });
+    generateScript.mockResolvedValueOnce({ data: { video_script: "A.\n\nB." } });
+    const res = await POST(req({ video_subject: FOUR_RULE_SUBJECT, paragraph_number: 3 }));
+    const json = await res.json();
+    expect(json.revised).toBe(false);
+    // The route inserts the deterministic breath pauses between beats.
+    expect(json.script).toBe(FOUR_RULE_PARAGRAPHS.join("\n\n[pause: 0.6s]\n\n"));
+  });
+
+  it("a passing script with no promise problems ships without a revise round", async () => {
+    generateScript.mockResolvedValueOnce({ data: { video_script: FIVE_RULE_SCRIPT } });
+    const res = await POST(req({ video_subject: FOUR_RULE_SUBJECT, paragraph_number: 3 }));
+    const json = await res.json();
+    expect(generateScript).toHaveBeenCalledTimes(1);
+    expect(json.revised).toBe(false);
+    expect(json.scorecard.score).toBe(100);
+  });
+});
+
+// ── Title quality: pass-first ordering + regeneration (B4) ──────────────────
+
+describe("script route title candidates", () => {
+  beforeEach(() => {
+    audit.mockResolvedValue({ verdict: "ok", findings: [] });
+  });
+
+  // A 5-rule script that passes every deterministic dim — no revise round
+  // (which would consume the regen reply). The fused titles BOTH promise
+  // numbers the script never says → every candidate fails the lint.
+  const PASSING_BEATS = [
+    FOUR_RULE_PARAGRAPHS[0],
+    FOUR_RULE_PARAGRAPHS[1],
+    `${FOUR_RULE_PARAGRAPHS[2]} Rule five, iterate until it fits, because the second draft is where the results start.`,
+  ];
+
+  it("titles are sorted passing-first so the first suggestion is copy-safe", async () => {
+    endpointMock.mockResolvedValue({ baseUrl: "https://api.test/v1", apiKey: "k", model: "m1" });
+    chatMock.mockResolvedValue(FUSED_REPLY); // title[0] passes, title[1] fails
+    const res = await POST(req({ video_subject: "t", video_script_prompt: "p" }));
+    const json = await res.json();
+    expect(json.titles[0].warnings).toEqual([]);
+    expect(json.titles[1].warnings.length).toBeGreaterThan(0);
+    expect(json.titles_regenerated).toBe(false);
+  });
+
+  it("when EVERY fused title fails the lint, one regen call fixes them with the named failures", async () => {
+    endpointMock.mockResolvedValue({ baseUrl: "https://api.test/v1", apiKey: "k", model: "m1" });
+    // A 3-beat script that passes every deterministic dim (no revise round —
+    // it would consume the regen reply) whose fused titles BOTH promise
+    // numbers the script never says → every candidate fails the lint.
+    chatMock.mockResolvedValueOnce(
+      JSON.stringify({
+        beats: PASSING_BEATS.map((text) => ({ text, term: "hands typing laptop" })),
+        titles: ["The 1943 raid that changed everything", "The 1944 raid nobody saw coming"],
+      }),
+    );
+    // The regeneration call returns titles that pass against THIS script.
+    chatMock.mockResolvedValueOnce(
+      JSON.stringify({
+        titles: [
+          "5 Rules Beginners Skip When Using AI Tools",
+          "How Beginners Actually Use AI Tools",
+          "The Rules That Make AI Tools Work",
+        ],
+      }),
+    );
+    const res = await POST(req({ video_subject: FOUR_RULE_SUBJECT, video_script_prompt: "p", paragraph_number: 3 }));
+    const json = await res.json();
+    expect(json.titles_regenerated).toBe(true);
+    expect(json.titles.every((t: { warnings: string[] }) => t.warnings.length === 0)).toBe(true);
+    // The regen prompt carried the named lint failures (diagnose, not reroll).
+    const regenMessages = chatMock.mock.calls[1][0] as { content: string }[];
+    const regenPrompt = regenMessages.map((m) => m.content).join("\n");
+    expect(regenPrompt).toContain("FAILED the consistency lint");
+    expect(regenPrompt).toContain("1943");
+    // The regeneration outcome is in the activity trail.
+    expect(log.mock.calls[0][0].meta).toEqual(
+      expect.objectContaining({ titles_regenerated: true }),
+    );
+  });
+
+  it("a failed title-regen call keeps the linted originals (logged, never fatal)", async () => {
+    endpointMock.mockResolvedValue({ baseUrl: "https://api.test/v1", apiKey: "k", model: "m1" });
+    chatMock.mockResolvedValueOnce(
+      JSON.stringify({
+        beats: PASSING_BEATS.map((text) => ({ text, term: "hands typing laptop" })),
+        titles: ["The 1943 raid that changed everything", "The 1944 raid nobody saw coming"],
+      }),
+    );
+    chatMock.mockRejectedValueOnce(new Error("regen endpoint down"));
+    const res = await POST(req({ video_subject: FOUR_RULE_SUBJECT, video_script_prompt: "p", paragraph_number: 3 }));
+    const json = await res.json();
+    expect(json.titles_regenerated).toBe(false);
+    expect(json.titles).toHaveLength(2); // linted originals ship
+    expect(json.titles.every((t: { warnings: string[] }) => t.warnings.length > 0)).toBe(true);
+    expect(logActivity).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "script", ok: false, error: expect.stringContaining("regen endpoint down") }),
+    );
+  });
+});
