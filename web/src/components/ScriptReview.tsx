@@ -26,6 +26,13 @@ export interface ScriptReviewProps {
   groundingSourceCount: number;
   /** Deterministic scorecard score (0–100); null = not scored yet. */
   score: number | null;
+  /** "Fix flagged issues" — present only when the parent can run a fix
+   *  round; hidden on a clean script (nothing to fix). */
+  onFix?: () => void;
+  /** True while the fix round runs — the button spins and locks. */
+  fixing?: boolean;
+  /** Verdict of the last fix round (route `fix_error`): null = clean. */
+  fixError?: string | null;
 }
 
 function List({
@@ -59,6 +66,9 @@ export function ScriptReview({
   audit,
   groundingSourceCount,
   score,
+  onFix,
+  fixing,
+  fixError,
 }: ScriptReviewProps) {
   const clean =
     issues.length === 0 &&
@@ -67,6 +77,17 @@ export function ScriptReview({
     style.length === 0 &&
     factWarnings.length === 0 &&
     (!audit || audit.findings.length === 0);
+  // Actionable = findings the fix round can actually be seeded with: every
+  // deterministic list, plus audit findings in the revise-loop categories
+  // (soft opinion notes are display-only and don't earn an LLM round).
+  const actionable =
+    issues.length > 0 ||
+    promiseWarnings.length > 0 ||
+    policy.length > 0 ||
+    style.length > 0 ||
+    factWarnings.length > 0 ||
+    (audit?.findings.some((f) => f.category === "fabricated" || f.category === "deception") ??
+      false);
   return (
     <div className="mt-2 rounded-lg border border-border bg-surface2 px-3 py-2" data-testid="script-review">
       <div className="flex flex-wrap items-center gap-2">
@@ -79,7 +100,18 @@ export function ScriptReview({
         {clean && (
           <span className="text-[11px] text-ok">✓ passed every check</span>
         )}
+        {actionable && onFix && (
+          <button
+            onClick={onFix}
+            disabled={fixing}
+            data-testid="fix-issues"
+            className="ml-auto rounded-md border border-border bg-surface px-2 py-0.5 text-[11px] text-muted hover:text-text disabled:opacity-50"
+          >
+            {fixing ? "fixing…" : "🔧 Fix flagged issues"}
+          </button>
+        )}
       </div>
+      {fixError && <div className="mt-1 text-[11px] text-warn">Fix attempt: {fixError}</div>}
       {policy.length > 0 && (
         <List
           heading="Blocks the render until fixed"

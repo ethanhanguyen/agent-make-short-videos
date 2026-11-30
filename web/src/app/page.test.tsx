@@ -730,3 +730,82 @@ describe("CreatePage fused generation", () => {
     expect(screen.getByText(/1 footage term broadened for stock supply/)).toBeInTheDocument();
   });
 });
+
+// ── "Fix flagged issues" (forced fix round) ─────────────────────────────────
+// The review panel's fix button re-runs the script route with force_revise
+// plus the fact warnings currently on screen; the response swaps in exactly
+// like a generate. A fix over a hand-edited script confirms first.
+
+describe("CreatePage fix flagged issues", () => {
+  const factWarning = '"2019" doesn\'t appear in your research — verify it or cut it.';
+
+  it("the fix button re-runs the script route with force_revise + the shown fact warnings", async () => {
+    seedDiscoverResults(idea());
+    await applyFirstIdea();
+    fireEvent.click(screen.getByRole("button", { name: /Script co-pilot/ }));
+    scriptResponseOverride = { ...scriptResponse(), factWarnings: [factWarning] };
+    fireEvent.click(screen.getByRole("button", { name: /Generate script/ }));
+    await waitFor(() => screen.getByText(/Facts your research sources don't support/));
+    expect(screen.getByTestId("fix-issues")).toBeInTheDocument();
+
+    // The fix response: the claim is gone, a different script ships.
+    scriptResponseOverride = { ...scriptResponse(), script: "Fixed hook.\n\nFixed body." };
+    fireEvent.click(screen.getByTestId("fix-issues"));
+    await waitFor(() => {
+      const scriptCalls = fetchMock.mock.calls.filter(([url]) =>
+        String(url).includes("/api/mpt/script"),
+      );
+      expect(scriptCalls.length).toBe(2);
+      const body = JSON.parse(String((scriptCalls[1] as unknown as [string, RequestInit])[1].body));
+      expect(body.force_revise).toBe(true);
+      expect(body.fact_warnings).toEqual([factWarning]);
+    });
+    // The fixed draft replaces the flagged one; the fact list is gone.
+    await waitFor(() => expect(screen.getByDisplayValue(/Fixed hook\./)).toBeInTheDocument());
+    expect(screen.queryByText(/Facts your research sources don't support/)).toBeNull();
+  });
+
+  it("a fix round that ran but didn't improve is reported under the button (never silent)", async () => {
+    seedDiscoverResults(idea());
+    await applyFirstIdea();
+    fireEvent.click(screen.getByRole("button", { name: /Script co-pilot/ }));
+    scriptResponseOverride = { ...scriptResponse(), factWarnings: [factWarning] };
+    fireEvent.click(screen.getByRole("button", { name: /Generate script/ }));
+    await waitFor(() => screen.getByTestId("fix-issues"));
+    scriptResponseOverride = {
+      ...scriptResponse(),
+      factWarnings: [factWarning],
+      fix_error: "revision kept — no improvement over the current draft",
+    };
+    fireEvent.click(screen.getByTestId("fix-issues"));
+    await waitFor(() => screen.getByText(/Fix attempt: revision kept — no improvement/));
+  });
+
+  it("a fix over a hand-edited script confirms first, then dispatches back to the fix action", async () => {
+    seedDiscoverResults(idea());
+    await applyFirstIdea();
+    fireEvent.click(screen.getByRole("button", { name: /Script co-pilot/ }));
+    scriptResponseOverride = { ...scriptResponse(), factWarnings: [factWarning] };
+    fireEvent.click(screen.getByRole("button", { name: /Generate script/ }));
+    await waitFor(() => screen.getByTestId("fix-issues"));
+
+    // Hand edit arms the overwrite guard…
+    const scriptArea = screen.getByDisplayValue(/Hook line\./) as HTMLTextAreaElement;
+    fireEvent.change(scriptArea, { target: { value: "Hook line.\n\nSetup line. My edit." } });
+    // …so the fix asks first, with a fix-specific confirmation.
+    fireEvent.click(screen.getByTestId("fix-issues"));
+    expect(screen.getByText(/overwrites your edited script/)).toBeInTheDocument();
+    // Confirming dispatches back to the FIX action, not a plain regenerate.
+    scriptResponseOverride = { ...scriptResponse(), script: "Fixed hook.\n\nFixed body." };
+    fireEvent.click(screen.getByRole("button", { name: "Yes, fix anyway" }));
+    await waitFor(() => {
+      const scriptCalls = fetchMock.mock.calls.filter(([url]) =>
+        String(url).includes("/api/mpt/script"),
+      );
+      expect(scriptCalls.length).toBe(2);
+      const body = JSON.parse(String((scriptCalls[1] as unknown as [string, RequestInit])[1].body));
+      expect(body.force_revise).toBe(true);
+    });
+    await waitFor(() => expect(screen.getByDisplayValue(/Fixed hook\./)).toBeInTheDocument());
+  });
+});

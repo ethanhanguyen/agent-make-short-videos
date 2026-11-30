@@ -220,6 +220,10 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
     { variant: string | null; script: string; score: number }[]
   >([]);
   const [confirmReplaceScript, setConfirmReplaceScript] = useState(false);
+  // Which action the overwrite-confirm belongs to: the fix button and
+  // Generate share the guard, so "Yes, regenerate" must dispatch back to
+  // the action that triggered it.
+  const [pendingFix, setPendingFix] = useState(false);
   // Last generation's prompt audit (what rode along to the engine, what the
   // 2000-char budget dropped) — surfaced in the co-pilot so budget drops are
   // never silent.
@@ -309,6 +313,9 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
   // itself is recomputed live on every edit — never stale.
   const [audit, setAudit] = useState<ScriptAudit | null>(null);
   const [factWarnings, setFactWarnings] = useState<string[]>([]);
+  // Verdict of the last "Fix flagged issues" round (route fix_error) —
+  // rendered under the button so a fix that ran but didn't improve is visible.
+  const [fixError, setFixError] = useState<string | null>(null);
   const [groundingSourceCount, setGroundingSourceCount] = useState(0);
   // Why-now context from the applied discovery idea, carried into the script.
   // The field holds the chosen subject; the applied idea's keyword anchors
@@ -679,17 +686,27 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
     }
   };
 
-  const runScript = async (force = false) => {    if (!topic.trim()) return;
+  /** One script pipeline run, shared by Generate and "Fix flagged issues":
+   *  a fix re-runs the exact same request plus force_revise + the fact
+   *  warnings currently on screen, so the revise round is diagnosed with
+   *  the findings the user is looking at. */
+  const runScriptCore = async (opts: { force?: boolean; forceRevise?: boolean }) => {
+    const force = opts.force ?? false;
+    const forceRevise = opts.forceRevise === true;
+    if (!topic.trim()) return;
     // Overwrite guard (mirrors runTerms' terms guard): a hand-edited script
     // or curated terms are work — regeneration must never clobber them
     // silently. `force` comes from the inline confirmation.
     if (!force && (scriptEdited || termsEdited) && !confirmReplaceScript) {
+      setPendingFix(forceRevise);
       setConfirmReplaceScript(true);
       return;
     }
+    setPendingFix(false);
     setConfirmReplaceScript(false);
     setScriptStatus("loading");
     setScriptError(null);
+    setFixError(null);
     const contextHint = buildContextHint(appliedIdea);
     // Snapshot BEFORE the await: these are the inputs the LLM actually saw,
     // even if the user edits something while the request is in flight.
@@ -717,6 +734,9 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
           // scored by the deterministic scorecard; the winner ships, the
           // losers come back as viewable alternatives.
           best_of_n: true,
+          // Fix round: force one revise + send the fact warnings the review
+          // panel is showing, so the revision targets them by name.
+          ...(forceRevise ? { force_revise: true, fact_warnings: factWarnings } : {}),
         }),
       });
       const json = await r.json();
@@ -748,6 +768,7 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
         }
         setAudit(json.audit ?? null);
         setFactWarnings(json.factWarnings ?? []);
+        setFixError(forceRevise ? (json.fix_error ?? null) : null);
         setGroundingSourceCount(json.sources?.length ?? 0);
         setGroundAutoNote(
           json.ground_auto
@@ -771,6 +792,11 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
       setScriptStatus("none");
     }
   };
+  const runScript = async (force = false) => runScriptCore({ force });
+  /** "Fix flagged issues": the same pipeline with one diagnosed revise round
+   *  forced on (even at a passing score) + a title regen for any failing
+   *  candidate. Ships only by the route's improvement rule — never regresses. */
+  const runFix = async (force = false) => runScriptCore({ force, forceRevise: true });
 
   /** scriptOverride: the fetch that just produced a fresh draft passes it in —
    *  the runScript closure still sees the pre-generation textarea. */
@@ -1064,6 +1090,7 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
     // generation-scoped safety state so the panel never shows stale verdicts.
     setAudit(null);
     setFactWarnings([]);
+    setFixError(null);
     setGroundingSourceCount(0);
   };
 
@@ -1807,6 +1834,9 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
               audit={audit}
               groundingSourceCount={groundingSourceCount}
               score={scriptScore}
+              onFix={() => void runFix()}
+              fixing={scriptStatus === "loading"}
+              fixError={fixError}
             />
           )}
           <div className="mt-2 flex flex-wrap gap-2">
@@ -1940,15 +1970,26 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
               <button
                 onClick={() => {
                   setConfirmReplaceScript(false);
-                  flowLog("regen_over_edit", topic, scriptEdited ? "script" : "terms");
-                  void runScript(true);
+                  flowLog(
+                    pendingFix ? "fix_over_edit" : "regen_over_edit",
+                    topic,
+                    scriptEdited ? "script" : "terms",
+                  );
+                  if (pendingFix) void runFix(true);
+                  else void runScript(true);
                 }}
                 className="underline"
               >
-                Yes, regenerate
+                Yes, {pendingFix ? "fix anyway" : "regenerate"}
               </button>{" "}
               ·{" "}
-              <button onClick={() => setConfirmReplaceScript(false)} className="underline">
+              <button
+                onClick={() => {
+                  setConfirmReplaceScript(false);
+                  setPendingFix(false);
+                }}
+                className="underline"
+              >
                 Keep mine
               </button>
             </Alert>

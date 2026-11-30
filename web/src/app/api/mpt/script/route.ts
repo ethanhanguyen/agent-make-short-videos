@@ -312,6 +312,19 @@ export async function POST(req: NextRequest) {
 
     const voiceRate = Number(body.voice_rate) || undefined;
     const bestOfN = body.best_of_n === true;
+    // Forced fix round (the review panel's "Fix flagged issues" button):
+    // re-run ONE revise round even when the shipped draft passes every auto
+    // trigger, seeded with the previous run's fact warnings plus the
+    // deterministic findings below. The client sends the factWarnings it is
+    // displaying — the route cannot recompute them before regenerating.
+    const forceRevise = body.force_revise === true;
+    const clientFactWarnings: string[] =
+      forceRevise && Array.isArray(body.fact_warnings)
+        ? body.fact_warnings
+            .slice(0, 12)
+            .map((w: unknown) => String(w ?? "").trim())
+            .filter(Boolean)
+        : [];
     const candidateDefs: { id: string; hint: string }[] = bestOfN
       ? VARIANT_HINTS.slice(0, BEST_OF_N_CANDIDATES).map((v) => ({ id: v.id, hint: v.hint }))
       : [{ id: variant?.id ?? "", hint: variant?.hint ?? "" }];
@@ -393,6 +406,18 @@ export async function POST(req: NextRequest) {
       s.dims.find((d) => d.id === "promise")?.pass === false;
     const promiseDimFailed = promiseFailed(best.scorecard);
 
+    // The shipped draft's own tier-1 findings: their messages already name
+    // the fix ("is an AI-writing tell — say …"), so they ride the revise
+    // list verbatim — the diagnosis the fix button promises to apply.
+    const preSafety = scanScriptSafety(best.script);
+    const preSafetyNotes = [...preSafety.policy, ...preSafety.style].map((f) => f.message);
+    const reviseSeedList = [
+      ...best.scorecard.failures,
+      ...auditFailureNotes,
+      ...clientFactWarnings,
+      ...preSafetyNotes,
+    ];
+
     // Generation loop: N parallel candidates scored by the deterministic
     // scorecard, best ships; below the accept threshold, ONE revise round
     // conditioned on the named failures (score-then-revise beats
@@ -401,12 +426,15 @@ export async function POST(req: NextRequest) {
     // candidate — cost-neutral until the client opts in.
     let revised = false;
     let reviseError: string | null = null;
+    let reviseRan = false;
     if (
-      (best.scorecard.score < SCRIPT_SCORE_ACCEPT ||
+      (forceRevise ||
+        best.scorecard.score < SCRIPT_SCORE_ACCEPT ||
         auditFailureNotes.length > 0 ||
         promiseDimFailed) &&
-      best.scorecard.failures.length + auditFailureNotes.length > 0
+      reviseSeedList.length > 0
     ) {
+      reviseRan = true;
       const revisePrompt = composePromptBlocks({
         contracts: [
           ...(mode === "explainer"
@@ -423,6 +451,8 @@ export async function POST(req: NextRequest) {
           "A previous draft of this script failed these checks — write a corrected script that passes every one of them, keeping what worked:",
           ...best.scorecard.failures.map((f) => `- ${f}`),
           ...auditFailureNotes.map((note) => `- ${note}`),
+          ...clientFactWarnings.map((w) => `- Unsupported factual claim: ${w}`),
+          ...preSafetyNotes.map((note) => `- ${note}`),
         ].join("\n"),
         grounding: groundingBlock,
         context: contextHint ? `Why-now framing: ${contextHint}` : "",
@@ -452,11 +482,24 @@ export async function POST(req: NextRequest) {
           (a?.findings ?? []).filter(
             (f) => (REVISE_AUDIT_CATEGORIES as readonly string[]).includes(f.category),
           ).length;
+        // Equal-score adoption beyond audit/promise: the fact lint and the
+        // title-hook lint are deterministic and free to re-run on the
+        // revision — an equal-score revision that removes the unsupported
+        // claim (or a failing-title candidate) is exactly the improvement
+        // the fix button promises, so it ships. Engine-fallback drafts have
+        // no titles and ungrounded runs no fact lint — both compare 0/0.
+        const factCount = (s: string) =>
+          grounded && groundingBlock ? factLint(s, groundingBlock).length : 0;
+        const titleFailCount = (titles: string[], forScript: string) =>
+          titles.filter((t) => lintTitleHook(t, forScript).length > 0).length;
         if (
           revScore.score > best.scorecard.score ||
           (revScore.score === best.scorecard.score &&
             (fabCount(revAudit) < fabCount(preAudit) ||
-              (promiseDimFailed && !promiseFailed(revScore))))
+              (promiseDimFailed && !promiseFailed(revScore)) ||
+              factCount(rev.script) < factCount(best.script) ||
+              titleFailCount(rev.titles, rev.script) <
+                titleFailCount(best.titles, best.script)))
         ) {
           best = {
             variantId: best.variantId,
@@ -498,10 +541,17 @@ export async function POST(req: NextRequest) {
     // Best-effort: a failed regen keeps the linted originals — visible, never
     // silent (the warnings still ride every title entry).
     let titlesRegenerated = false;
+    // Forced fix: ANY failing title is worth one regen call — the button
+    // promises to clear the flags. The auto path still waits for total
+    // failure (every candidate failed): regenerating one noisy candidate
+    // unprompted would churn titles the user may already have copied.
+    const titleRegenTrigger = forceRevise
+      ? titles.some((t) => t.warnings.length > 0)
+      : titles.every((t) => t.warnings.length > 0);
     if (
       fusionActive &&
       titles.length > 0 &&
-      titles.every((t) => t.warnings.length > 0)
+      titleRegenTrigger
     ) {
       try {
         const regenOut = await chat(
@@ -546,6 +596,18 @@ export async function POST(req: NextRequest) {
       }
     }
     const beatsOutsideWordBudgetCount = best.via === "fused" ? (best.offBudget ?? 0) : 0;
+    // Fix-button verdict, computed after every fix lane has settled: a forced
+    // revise that failed to run reports the error; one that ran but didn't
+    // improve says so; an all-clear draft with nothing to fix says that too.
+    // Never silent — the UI renders this verbatim under the button.
+    const fixError = forceRevise
+      ? reviseRan
+        ? (reviseError ??
+          (revised ? null : "revision kept — no improvement over the current draft"))
+        : titlesRegenerated
+          ? null
+          : "nothing flagged that the fix round can address"
+      : null;
     // Structural gate is contract-modes-only: explainer users did not opt
     // into a beat contract, so paragraph-count messaging would be noise. The
     // duration window stays meaningful for all modes, checked client-side.
@@ -644,6 +706,9 @@ export async function POST(req: NextRequest) {
         ...(revised && auditFailureNotes.length > 0 ? { audit_revise: true } : {}),
         ...(promiseDimFailed ? { promise_dim_failed: true, revised_for_promise: revised } : {}),
         ...(titlesRegenerated ? { titles_regenerated: true } : {}),
+        ...(forceRevise ? { forced_revise: true } : {}),
+        ...(clientFactWarnings.length > 0 ? { fix_fact_warnings: clientFactWarnings.length } : {}),
+        ...(fixError ? { fix_error: fixError.slice(0, 120) } : {}),
         audit_verdict: audit?.verdict ?? "skipped",
         ...(groundAuto ? { ground_auto: true, risk_domains: risk.domains.join(",") } : {}),
       },
@@ -672,6 +737,8 @@ export async function POST(req: NextRequest) {
             .map((c) => ({ variant: c.variantId, script: c.script, score: c.scorecard.score }))
         : [],
       revised,
+      // Fix-button trail: null = clean fix, a string = what did (not) happen.
+      fix_error: fixError,
       safety,
       factWarnings,
       audit,

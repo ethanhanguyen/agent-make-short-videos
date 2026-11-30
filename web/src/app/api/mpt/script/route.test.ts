@@ -591,3 +591,186 @@ describe("script route title candidates", () => {
     );
   });
 });
+
+// ── Forced fix round ("Fix flagged issues" button) ──────────────────────────
+// The fix button re-runs ONE revise round on a draft that already passed the
+// auto triggers (score ≥ 80, clean audit, promise kept), seeded with the
+// findings the review panel is showing — the unsupported claim the user can
+// see must be the diagnosis, not a blind reroll.
+
+describe("script route forced fix round", () => {
+  beforeEach(() => {
+    audit.mockResolvedValue({ verdict: "ok", findings: [] });
+  });
+
+  // PASSING_BEATS moved up: the forced-fix titles test needs it too.
+  const FIX_PASSING_BEATS = [
+    FOUR_RULE_PARAGRAPHS[0],
+    FOUR_RULE_PARAGRAPHS[1],
+    `${FOUR_RULE_PARAGRAPHS[2]} Rule five, iterate until it fits, because the second draft is where the results start.`,
+  ];
+
+  it("force_revise triggers the revise round at a passing score and seeds it with the client fact warnings", async () => {
+    generateScript.mockResolvedValueOnce({ data: { video_script: FIVE_RULE_SCRIPT } });
+    generateScript.mockResolvedValueOnce({ data: { video_script: FIVE_RULE_SCRIPT } }); // identical revision
+    const res = await POST(req({
+      video_subject: FOUR_RULE_SUBJECT,
+      paragraph_number: 3,
+      force_revise: true,
+      fact_warnings: ['"2019" doesn\'t appear in your research — verify it or cut it.'],
+    }));
+    expect(res.status).toBe(200);
+    expect(generateScript).toHaveBeenCalledTimes(2); // candidate + forced revise
+    const revisePrompt = generateScript.mock.calls[1][0].video_script_prompt as string;
+    expect(revisePrompt).toContain("failed these checks");
+    expect(revisePrompt).toContain("2019");
+    const json = await res.json();
+    expect(json.revised).toBe(false); // an identical revision is no improvement
+    expect(json.fix_error).toContain("no improvement");
+    const meta = log.mock.calls[0][0].meta as Record<string, unknown>;
+    expect(meta.forced_revise).toBe(true);
+    expect(meta.fix_error).toBeDefined();
+  });
+
+  it("a revision that removes the unsupported factual claim IS adopted", async () => {
+    // Grounded draft carries "2019" — the research pack ("xxx…") doesn't, so
+    // the fabrication dim fails at 80 and the fix round is the only exit.
+    // The revision drops the year: the fabrication dim passes → 100 ships.
+    const WITH_YEAR = FIVE_RULE_SCRIPT.replace("in one prompt", "in one 2019 survey");
+    generateScript.mockResolvedValueOnce({ data: { video_script: WITH_YEAR } });
+    generateScript.mockResolvedValueOnce({ data: { video_script: FIVE_RULE_SCRIPT } });
+    const res = await POST(req({
+      video_subject: FOUR_RULE_SUBJECT,
+      paragraph_number: 3,
+      ground_context: true,
+      force_revise: true,
+      fact_warnings: ['"2019" doesn\'t appear in your research — verify it or cut it.'],
+    }));
+    const json = await res.json();
+    expect(json.revised).toBe(true);
+    expect(json.script).not.toContain("2019");
+    expect(json.fix_error).toBeNull();
+    // The shipped revision is clean against the research pack.
+    expect(json.factWarnings).toEqual([]);
+    expect(json.scorecard.score).toBe(100);
+  });
+
+  it("an equal-score revision is adopted when it removes a fact warning the draft shipped with", async () => {
+    // Draft: a "2019" claim the research pack doesn't support → the
+    // fabrication dim fails → 80. Revision: same score (80 — the style dim
+    // fails on its three em dashes) but NO unsupported claim. Audit count
+    // equal, promise unchanged, titles empty — the ONLY improving signal is
+    // the fact-lint count, so this pins the fact clause of the ship rule:
+    // the fix button must not dead-end on "equal score, kept the old draft"
+    // when the flagged claim is gone.
+    const draftWithYear = FIVE_RULE_SCRIPT.replace("in one prompt", "in one 2019 survey");
+    generateScript.mockResolvedValueOnce({ data: { video_script: draftWithYear } });
+    generateScript.mockResolvedValueOnce({ data: { video_script: FIVE_RULE_STYLE_HIT } });
+    const res = await POST(req({
+      video_subject: FOUR_RULE_SUBJECT,
+      paragraph_number: 3,
+      ground_context: true,
+      force_revise: true,
+      fact_warnings: ['"2019" doesn\'t appear in your research — verify it or cut it.'],
+    }));
+    const json = await res.json();
+    expect(json.revised).toBe(true);
+    expect(json.script).not.toContain("2019");
+    expect(json.scorecard.score).toBe(80);
+    expect(json.fix_error).toBeNull();
+    // The shipped revision is clean against the research pack.
+    expect(json.factWarnings).toEqual([]);
+  });
+
+  it("a forced revision that regresses keeps the winner and says so (never silent)", async () => {
+    generateScript.mockResolvedValueOnce({ data: { video_script: FIVE_RULE_SCRIPT } });
+    generateScript.mockResolvedValueOnce({ data: { video_script: "A.\n\nB." } });
+    const res = await POST(req({
+      video_subject: FOUR_RULE_SUBJECT,
+      paragraph_number: 3,
+      force_revise: true,
+      fact_warnings: ['"2019" doesn\'t appear in your research.'],
+    }));
+    const json = await res.json();
+    expect(json.revised).toBe(false);
+    expect(json.fix_error).toContain("no improvement");
+    // The winner ships unchanged (with its deterministic breath pauses).
+    const paused = [
+      FOUR_RULE_PARAGRAPHS[0],
+      FOUR_RULE_PARAGRAPHS[1],
+      `${FOUR_RULE_PARAGRAPHS[2]} Rule five, iterate until it fits, because the second draft is where the results start.`,
+    ].join("\n\n[pause: 0.6s]\n\n");
+    expect(json.script).toBe(paused);
+  });
+
+  it("force_revise with nothing actionable runs no round and reports it", async () => {
+    generateScript.mockResolvedValueOnce({ data: { video_script: FIVE_RULE_SCRIPT } });
+    const res = await POST(req({
+      video_subject: FOUR_RULE_SUBJECT,
+      paragraph_number: 3,
+      force_revise: true,
+    }));
+    const json = await res.json();
+    expect(generateScript).toHaveBeenCalledTimes(1); // no wasted LLM call
+    expect(json.revised).toBe(false);
+    expect(json.fix_error).toContain("nothing");
+  });
+
+  it("the forced revise prompt carries the draft's own style findings", async () => {
+    // 3 em dashes → the em-dash-density style hit names the fix.
+    generateScript.mockResolvedValueOnce({ data: { video_script: FIVE_RULE_STYLE_HIT } });
+    generateScript.mockResolvedValueOnce({ data: { video_script: FIVE_RULE_SCRIPT } });
+    const res = await POST(req({
+      video_subject: FOUR_RULE_SUBJECT,
+      paragraph_number: 3,
+      force_revise: true,
+    }));
+    const revisePrompt = generateScript.mock.calls[1][0].video_script_prompt as string;
+    expect(revisePrompt).toContain("em dashes");
+    const json = await res.json();
+    expect(json.revised).toBe(true); // the clean revision scores higher → ships
+    expect(json.fix_error).toBeNull();
+  });
+
+  it("force_revise regenerates titles when ANY candidate fails the lint", async () => {
+    endpointMock.mockResolvedValue({ baseUrl: "https://api.test/v1", apiKey: "k", model: "m1" });
+    // Title[0] passes the hook lint, title[1] promises a "1943" the script
+    // never says. The auto path leaves this mixed set alone; the fix round
+    // clears it with one diagnosed regen call.
+    chatMock.mockResolvedValueOnce(
+      JSON.stringify({
+        beats: FIX_PASSING_BEATS.map((text) => ({ text, term: "hands typing laptop" })),
+        titles: ["5 Rules Beginners Skip When Using AI Tools", "The 1943 raid that changed everything"],
+      }),
+    );
+    chatMock.mockResolvedValueOnce(
+      JSON.stringify({
+        titles: [
+          "5 Rules Beginners Skip When Using AI Tools",
+          "How Beginners Actually Use AI Tools",
+          "The Rules That Make AI Tools Work",
+        ],
+      }),
+    );
+    const res = await POST(req({
+      video_subject: FOUR_RULE_SUBJECT,
+      video_script_prompt: "p",
+      paragraph_number: 3,
+      force_revise: true,
+    }));
+    const json = await res.json();
+    expect(json.titles_regenerated).toBe(true);
+    expect(json.titles.every((t: { warnings: string[] }) => t.warnings.length === 0)).toBe(true);
+    expect(json.fix_error).toBeNull(); // the title lane delivered
+    // chat call 1 = generation, call 2 = the title regen (no revise round —
+    // the script passed everything). The regen is diagnosed, not rerolled.
+    const regenPrompt = (chatMock.mock.calls[1][0] as { content: string }[])
+      .map((m) => m.content)
+      .join("\n");
+    expect(regenPrompt).toContain("FAILED the consistency lint");
+    expect(regenPrompt).toContain("1943");
+    const meta = log.mock.calls[0][0].meta as Record<string, unknown>;
+    expect(meta.forced_revise).toBe(true);
+    expect(meta.titles_regenerated).toBe(true);
+  });
+});
