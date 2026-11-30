@@ -11,6 +11,7 @@ import {
   TARGET_DURATION_MIN_S,
 } from "./constants";
 import { estimateNarrationSeconds } from "./narration";
+import { RANKING_ORDER_RE } from "./scriptSafety";
 
 /**
  * Paragraph beats = non-empty segments that are not standalone pause tags.
@@ -98,6 +99,44 @@ function firstSentence(text: string): string {
   return (m ? m[0] : text).trim();
 }
 
+/**
+ * Beat hygiene shared by every structural gate: paragraph-vs-requested count,
+ * per-beat word budget, narration duration window. The mode-specific gates
+ * (narrative story / ranking) add their own shape checks on top.
+ */
+function sharedBeatIssues(
+  beats: string[],
+  requestedParagraphs?: number,
+  voiceRate?: number,
+): string[] {
+  const issues: string[] = [];
+  if (requestedParagraphs && beats.length !== requestedParagraphs) {
+    issues.push(
+      `${beats.length} paragraph${beats.length === 1 ? "" : "s"} but ${requestedParagraphs} beat${requestedParagraphs === 1 ? "" : "s"} requested — each paragraph becomes one visual beat.`,
+    );
+  }
+  const words = beats.map((b) => b.split(/\s+/).filter(Boolean).length);
+  const short = words.filter((w) => w > 0 && w < PARAGRAPH_MIN_WORDS).length;
+  if (short > 0) {
+    issues.push(
+      `${short} paragraph${short === 1 ? "" : "s"} under ${PARAGRAPH_MIN_WORDS} words — very short beats read as fragments; consider merging.`,
+    );
+  }
+  const long = words.filter((w) => w > PARAGRAPH_MAX_WORDS).length;
+  if (long > 0) {
+    issues.push(
+      `${long} paragraph${long === 1 ? "" : "s"} over ${PARAGRAPH_MAX_WORDS} words — long beats outlast one stock clip's attention span; consider splitting.`,
+    );
+  }
+  const est = estimateNarrationSeconds(beats.join("\n\n"), { voiceRate });
+  if (est < TARGET_DURATION_MIN_S) {
+    issues.push(`≈${est}s narration — under ${TARGET_DURATION_MIN_S}s, feels like an ad bumper for Shorts/Reels.`);
+  } else if (est > TARGET_DURATION_MAX_S) {
+    issues.push(`≈${est}s narration — over ${TARGET_DURATION_MAX_S}s, long for a Short; tighten beats or drop a paragraph.`);
+  }
+  return issues;
+}
+
 export interface ScriptCheckInput {
   script: string;
   requestedParagraphs?: number;
@@ -116,12 +155,6 @@ export function checkNarrativeScript(input: ScriptCheckInput): string[] {
   const beats = splitBeats(script);
   if (beats.length === 0) return ["Script is empty."];
 
-  if (requestedParagraphs && beats.length !== requestedParagraphs) {
-    issues.push(
-      `${beats.length} paragraph${beats.length === 1 ? "" : "s"} but ${requestedParagraphs} beat${requestedParagraphs === 1 ? "" : "s"} requested — each paragraph becomes one visual beat.`,
-    );
-  }
-
   const hook = firstSentence(beats[0]);
   if (hook.length > HOOK_MAX_CHARS) {
     issues.push(
@@ -129,25 +162,39 @@ export function checkNarrativeScript(input: ScriptCheckInput): string[] {
     );
   }
 
-  const words = beats.map((b) => b.split(/\s+/).filter(Boolean).length);
-  const short = words.filter((w) => w > 0 && w < PARAGRAPH_MIN_WORDS).length;
-  if (short > 0) {
+  issues.push(...sharedBeatIssues(beats, requestedParagraphs, voiceRate));
+
+  return issues;
+}
+
+/**
+ * Structural quality gate for ranking scripts (the listicle contract): the
+ * hook must state the count or criterion, the body must actually order its
+ * entries — three anecdotes under a "ranked" title is the audited failure.
+ * Same advisory contract as the narrative gate.
+ */
+export function checkRankingScript(input: ScriptCheckInput): string[] {
+  const { script, requestedParagraphs, voiceRate } = input;
+  const beats = splitBeats(script);
+  if (beats.length === 0) return ["Script is empty."];
+  const issues = sharedBeatIssues(beats, requestedParagraphs, voiceRate);
+
+  const hookSentence = firstSentence(beats[0]);
+  const statesCountOrCriterion =
+    /\b\d+\b|\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\b/.test(
+      hookSentence,
+    ) ||
+    /\b(?:best|worst|ranked|ranking|compared?|versus|vs\.?|criterion)\b/i.test(hookSentence);
+  if (!statesCountOrCriterion) {
     issues.push(
-      `${short} paragraph${short === 1 ? "" : "s"} under ${PARAGRAPH_MIN_WORDS} words — very short beats read as fragments; consider merging.`,
-    );
-  }
-  const long = words.filter((w) => w > PARAGRAPH_MAX_WORDS).length;
-  if (long > 0) {
-    issues.push(
-      `${long} paragraph${long === 1 ? "" : "s"} over ${PARAGRAPH_MAX_WORDS} words — long beats outlast one stock clip's attention span; consider splitting.`,
+      "The hook never states what is ranked or by what criterion — rankings land when the count and the judging rule are explicit in the first seconds.",
     );
   }
 
-  const est = estimateNarrationSeconds(beats.join("\n\n"), { voiceRate });
-  if (est < TARGET_DURATION_MIN_S) {
-    issues.push(`≈${est}s narration — under ${TARGET_DURATION_MIN_S}s, feels like an ad bumper for Shorts/Reels.`);
-  } else if (est > TARGET_DURATION_MAX_S) {
-    issues.push(`≈${est}s narration — over ${TARGET_DURATION_MAX_S}s, long for a Short; tighten beats or drop a paragraph.`);
+  if (beats.length > 1 && !RANKING_ORDER_RE.test(beats.slice(1).join(" "))) {
+    issues.push(
+      "No ranking order in the body — a ranked video needs a visible order (worst to best, “number five … number one”), or the title over-promises.",
+    );
   }
 
   return issues;

@@ -39,6 +39,14 @@ const DEGRADED_LABELS: Record<string, string> = {
   source_key: "material source key",
 };
 
+/** Human labels for the discovery idea's content shape (serper DiscoveryType). */
+const DISCOVERY_TYPE_LABELS: Record<string, string> = {
+  ranking: "ranking",
+  story: "story",
+  howto: "how-to",
+  news: "news",
+};
+
 function scoreTone(score: number): "ok" | "neutral" | "warn" {
   if (score >= 70) return "ok";
   if (score >= 40) return "neutral";
@@ -219,6 +227,9 @@ export function DiscoverPanel({
                     <div className="text-[13px] font-medium leading-snug">{scored.idea.subject}</div>
                     <div className="mt-1 flex flex-wrap items-center gap-1.5">
                       <Badge tone={scoreTone(scored.score)}>{scored.score}</Badge>
+                      {scored.idea.type && (
+                        <Badge tone="neutral">{DISCOVERY_TYPE_LABELS[scored.idea.type]}</Badge>
+                      )}
                       <span className="rounded-md bg-surface px-2 py-0.5 font-mono text-[11px] text-muted">
                         {scored.idea.keyword}
                       </span>

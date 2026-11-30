@@ -322,6 +322,15 @@ export function lintFabricatedPersona(script: string): SafetyFinding[] {
 
 // ── Title ↔ hook consistency (deceptive-practices guard) ────────────────────
 
+/**
+ * Markers that a script actually ORDERS its items (the deliverable a ranking
+ * title promises). Single source: scriptCheck's ranking structure gate
+ * reuses it. Precision-first — "first/second" alone are too common in plain
+ * narration to count as an ordering.
+ */
+export const RANKING_ORDER_RE =
+  /\b(?:number\s+(?:one|two|three|four|five|six|seven|eight|nine|ten|\d+)|#\s?\d|worst|the\s+(?:winner|runner-up|top\s+pick)|takes?\s+the\s+(?:crown|top\s+spot)|top\s+of\s+(?:the|our)\s+list|coming\s+in\s+(?:at|in)|in\s+last\s+place|finally)\b/i;
+
 const TITLE_STOPWORDS = new Set([
   "the", "a", "an", "and", "or", "but", "of", "in", "on", "at", "to", "for",
   "with", "how", "why", "what", "this", "that", "is", "was", "you", "your",
@@ -368,6 +377,15 @@ export function lintTitleHook(title: string, script: string): string[] {
         `Hook barely overlaps the title (${matched}/${titleWords.length} content words) — make the first seconds confirm what the title promised.`,
       );
     }
+  }
+
+  // (c) ranking-shape deliverable: a title promising a RANKING must have an
+  // actual ordering somewhere in the body — anecdotes about three tools is
+  // bait the viewer clicks away from (and a deceptive-practices risk).
+  if (/\b(?:ranked|ranking|rankings)\b/i.test(title) && !RANKING_ORDER_RE.test(script)) {
+    warnings.push(
+      "Title promises a ranking, but the script never orders anything — rank the entries (worst to best) or change the title (deceptive-practices risk).",
+    );
   }
   return warnings;
 }

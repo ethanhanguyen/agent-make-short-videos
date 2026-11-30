@@ -103,6 +103,22 @@ describe("DiscoverPanel", () => {
     expect(screen.getByText("DeepSeek V4 price cut")).toBeInTheDocument();
   });
 
+  it("shows the idea's content-shape badge when the discovery run typed it", () => {
+    localStorage.setItem(
+      "discover:last-v1",
+      JSON.stringify({
+        ideas: [idea({ idea: { ...idea().idea, type: "ranking" } })],
+        degraded: [],
+        asOf: "",
+      }),
+    );
+    render(<DiscoverPanel serperOk={true} appliedKeyword={null}
+        source="pexels"
+        aspect="9:16"
+        onApply={() => {}} />);
+    expect(screen.getByText("ranking")).toBeInTheDocument();
+  });
+
   it("applies via onApply with the scored idea", () => {
     localStorage.setItem(
       "discover:last-v1",

@@ -10,6 +10,8 @@ import {
   DISCOVERY_WEIGHTS,
 } from "./constants";
 
+import type { DiscoveryType } from "./serper";
+
 export interface NewsItem {
   title: string;
   snippet: string;
@@ -31,6 +33,8 @@ export interface DiscoveryIdea {
   keyword: string;
   angle: string;
   heat: string;
+  /** Content shape the idea promises — routes the script contract. */
+  type?: DiscoveryType;
   /** Exact news titles (from the signals) the idea is grounded in. */
   sources?: string[];
 }

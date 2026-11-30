@@ -5,10 +5,14 @@ Ranked by impact. The script and the footage matter ~10× more than render setti
 ## 1. The script is the product
 
 - **Never blind-render.** Use the script co-pilot: generate → read → edit → render. 30 seconds of editing beats any render tweak.
-- **Two modes.** *Narrative story* (default) replaces the engine's generic prompt with a story
+- **Three modes.** *Narrative story* (default) replaces the engine's generic prompt with a story
   contract — mandatory beats (Hook → Setup → Rising action → Climax/twist → Resolution+payoff),
-  one visible scene per paragraph, 40–80 words per beat. *Explainer* keeps the classic
-  topic-summary behavior for non-story content.
+  one visible scene per paragraph, 40–80 words per beat. *Ranking/listicle* enforces the ranking
+  contract — count + criterion in the hook, named entries with concrete verdicts in visible order,
+  #1 payoff — for "best/ranked/vs" topics, which the story contract turns into anecdote mush.
+  *Explainer* keeps the classic topic-summary behavior for non-story content. Discovery ideas now
+  carry a content-shape `type`, and applying one routes the script mode automatically
+  (ranking → ranking contract, everything else → narrative).
 - **First 3 seconds decide retention.** Put a hook in the first sentence — the ✨ Improve topic button generates one (`hook`). The co-pilot flags a weak (over-long) opening sentence automatically.
 - **Length gate**: the co-pilot continuously checks the script against the 40–90 s spoken window
   (Shorts/Reels/TikTok sweet spot), paragraph-vs-beat count, and per-beat word budget — issues

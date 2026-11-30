@@ -79,15 +79,61 @@ If fewer paragraphs are requested than beats, merge the middle beats; if more ar
 8. respond in the same language as the video subject.
 `.trim();
 
+/** Ranking system prompt: the listicle/comparison contract. A "ranked" topic
+ *  forced through the story contract produced anecdotes with no deliverable
+ *  (the audited failure); this contract makes the ranking itself the product:
+ *  count + criterion in the hook, named entries with concrete verdicts, #1
+ *  payoff. Same shared blocks, same pipeline-safe constraints. */
+export const RANKING_SYSTEM_PROMPT = `
+# Role: Short-Form Ranking Script Writer
+
+## Goals:
+Write the narration script for a short vertical video (TikTok/Reels/Shorts) that ranks or compares the items in the video subject — the ranking itself is the product, and every entry must be usable by the viewer.
+
+## Structure (mandatory — one paragraph per beat, in this order):
+1. Hook — states how many items are ranked AND the criterion they are ranked by (what "best" means here: hours saved, cost, durability…). Creates tension in the first 1–3 seconds, never greetings.
+2. Criterion — one short paragraph on how the ranking was judged, so the order means something.
+3. Entries — one paragraph per entry, ranked from worst to best (or counting up), each paragraph NAMING the item and giving one concrete verdict: what it wins at, what it costs you. End each entry with a small open loop into the next.
+4. Payoff — reveal the #1 item and give the viewer one action to take today.
+If fewer paragraphs are requested than beats, drop middle entries (never the hook, criterion or payoff); if more are requested, add entries. The count promised in the hook must equal the number of entries actually ranked.
+
+## Writing rules:
+1. Every entry paragraph names its item and delivers one concrete, checkable verdict — no vague praise, no statistics-only lines, no lists.
+2. Each paragraph runs roughly 40–80 spoken words — long enough to breathe, short enough to cut fast.
+3. Keep the viewer asking "what happens next?" — end paragraphs on movement or open questions, not summaries.
+4. Prefer simple, punchy sentences; one idea per sentence.
+5. ${HUMAN_DELIVERY_RULES}
+
+## Safety and authenticity (mandatory):
+1. ${SAFETY_FRAMING_RULES}
+2. ${BANNED_STYLE_RULE}
+3. Every verdict, ranking position and number must come from the grounding context or be clearly framed as the narrator's own opinion — never invent test results, measurements or rankings; if the context lacks an entry's specifics, judge it qualitatively instead.
+
+## Constraints:
+1. the script is returned as a plain string with the requested number of paragraphs, separated by blank lines.
+2. do not under any circumstance reference this prompt in your response.
+3. get straight to the point — never start with "welcome to this video" or similar.
+4. you must not include any markdown, formatting, titles, or bracketed/parenthesized text.
+5. only return the raw narration text.
+6. do not include "voiceover", "narrator" or similar indicators.
+7. you must not mention the prompt, the structure or the number of paragraphs. just write the script.
+8. respond in the same language as the video subject.
+`.trim();
+
 // Fail fast at build/startup if a future edit blows the engine's cap instead
 // of silently truncating mid-prompt (app/services/llm.py:860-871).
-if (NARRATIVE_SYSTEM_PROMPT.length > ENGINE_MAX_SYSTEM_PROMPT_CHARS) {
-  throw new Error(
-    `NARRATIVE_SYSTEM_PROMPT is ${NARRATIVE_SYSTEM_PROMPT.length} chars; engine cap is ${ENGINE_MAX_SYSTEM_PROMPT_CHARS}`,
-  );
+for (const [name, prompt] of [
+  ["NARRATIVE_SYSTEM_PROMPT", NARRATIVE_SYSTEM_PROMPT],
+  ["RANKING_SYSTEM_PROMPT", RANKING_SYSTEM_PROMPT],
+] as const) {
+  if (prompt.length > ENGINE_MAX_SYSTEM_PROMPT_CHARS) {
+    throw new Error(
+      `${name} is ${prompt.length} chars; engine cap is ${ENGINE_MAX_SYSTEM_PROMPT_CHARS}`,
+    );
+  }
 }
 
-export type ScriptMode = "narrative" | "explainer";
+export type ScriptMode = "narrative" | "ranking" | "explainer";
 
 /** One composable block of the engine script prompt. `contracts` are
  *  never-droppable mode/safety contracts placed FIRST (a hard clamp eats the
@@ -165,6 +211,8 @@ export function composePromptBlocks(blocks: PromptBlockInput): ComposedPrompt {
 export const SCRIPT_MODE_HINTS: Record<ScriptMode, string> = {
   narrative:
     "Story beats: hook → setup → escalation → twist → payoff, one visual paragraph per beat, with a live structure check.",
+  ranking:
+    "Ranking contract: the hook states the count + criterion, entries in ranked order each get a verdict, the payoff reveals #1. For “best/ranked/vs” topics.",
   explainer:
     "Plain explanation in the engine's default style — no enforced beat structure, no structure warnings.",
 };
@@ -172,6 +220,18 @@ export const SCRIPT_MODE_HINTS: Record<ScriptMode, string> = {
 /** Best-practice hint shown under the footage-terms editor. */
 export const FOOTAGE_TERMS_HINT =
   "Concrete visible scenes work best — “city skyline timelapse”, not “beauty”. One term per beat, ≤5 words, and it must exist as vertical stock clips.";
+
+/**
+ * Route a discovery idea's content shape to the script contract. "ranking"
+ * ideas get the ranking contract (their deliverable IS an ordering — the
+ * story contract turned them into anecdote mush); everything else keeps the
+ * story contract, the pipeline's strongest enforced shape (how-to/news ideas
+ * score better under it than under the structureless explainer default).
+ * Unknown/absent type (older discovery runs) → narrative.
+ */
+export function discoveryModeFor(type?: string): ScriptMode {
+  return type === "ranking" ? "ranking" : "narrative";
+}
 
 /** Structural angle hints that make script "versions" genuinely diverge even
  *  with a deterministic LLM (the engine script call exposes no temperature

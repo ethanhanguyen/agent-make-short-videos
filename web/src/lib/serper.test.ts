@@ -217,6 +217,35 @@ describe("researchContext", () => {
     }
   });
 
+  it("parses and validates the idea's content type (routing input)", async () => {
+    vi.stubGlobal("fetch", serperFetch());
+    chatMock.mockResolvedValue(
+      JSON.stringify([
+        {
+          subject: "Best AI tools ranked by hours saved",
+          keyword: "best ai tools",
+          angle: "compare by productivity gain",
+          heat: "autocomplete demand",
+          type: "ranking",
+          sources: [],
+        },
+        {
+          subject: "The meeting-notetaker nobody talks about",
+          keyword: "ai notetaker",
+          angle: "sleeper pick story",
+          heat: "related searches",
+          type: "definitely-not-a-type", // unknown → dropped, not smuggled
+          sources: [],
+        },
+      ]),
+    );
+    const { discover } = await import("./serper");
+    const run = await discover("ai tools");
+    expect(run.ideas).toHaveLength(2);
+    expect(run.ideas[0].type).toBe("ranking");
+    expect(run.ideas[1].type).toBeUndefined();
+  });
+
   it("returns null (graceful, no throw) when the search fails", async () => {
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("down")));
     const { researchContext } = await import("./serper");

@@ -106,11 +106,21 @@ export async function autocomplete(q: string): Promise<string[]> {
   return (json.suggestions ?? []).map((s) => s.value);
 }
 
+export type DiscoveryType = "ranking" | "story" | "howto" | "news";
+
+/** Allowlist mirroring DiscoveryType — toIdeas validates against it. */
+const DISCOVERY_TYPES: DiscoveryType[] = ["ranking", "story", "howto", "news"];
+
 export interface Discovery {
   subject: string;
   keyword: string;
   angle: string;
   heat: string;
+  /** Shape of the content the idea promises — routes the script contract
+   *  (ranking ideas get the ranking contract, the rest the story contract)
+   *  so the user never has to know the modes exist. Absent on ideas from
+   *  older discovery runs. */
+  type?: DiscoveryType;
   /** Exact news titles (verbatim from RECENT NEWS) grounding this idea. */
   sources?: string[];
 }
@@ -197,8 +207,8 @@ export async function discover(niche: string): Promise<DiscoveryRun> {
   ].join("\n");
 
   const systemPrompt =
-    'You turn live search signals into short-video topics. Reply ONLY with a JSON array of objects: [{"subject": "...", "keyword": "...", "angle": "...", "heat": "why now", "sources": ["exact news title from RECENT NEWS"]}]. '
-    + `${DISCOVERY_MAX_IDEAS} items. "subject" is a specific hook-ready title under 80 characters. "keyword" is a 2-5 word searchable phrase someone would actually type (this drives stock-footage search — concrete, not clickbait). "sources" lists 1-3 news titles copied verbatim from the RECENT NEWS block that support the idea; use an empty array when the idea rests on autocomplete/related signals instead. Ideas must be grounded in the signals, never invented.`;
+    'You turn live search signals into short-video topics. Reply ONLY with a JSON array of objects: [{"subject": "...", "keyword": "...", "angle": "...", "heat": "why now", "type": "...", "sources": ["exact news title from RECENT NEWS"]}]. '
+    + `${DISCOVERY_MAX_IDEAS} items. "subject" is a specific hook-ready title under 80 characters. "keyword" is a 2-5 word searchable phrase someone would actually type (this drives stock-footage search — concrete, not clickbait). "type" is the content shape the idea promises: "ranking" (a ranked or compared list of items), "howto" (teaches a skill), "story" (a narrative event or person), or "news" (reacts to a specific news item). "sources" lists 1-3 news titles copied verbatim from the RECENT NEWS block that support the idea; use an empty array when the idea rests on autocomplete/related signals instead. Ideas must be grounded in the signals, never invented.`;
   const baseMessages = [
     { role: "system", content: systemPrompt },
     {
@@ -216,6 +226,11 @@ export async function discover(niche: string): Promise<DiscoveryRun> {
         keyword: i.keyword.trim(),
         angle: String(i.angle ?? "").trim(),
         heat: String(i.heat ?? "").trim(),
+        // Type is validated against the allowlist — a drifting LLM reply must
+        // not smuggle an unknown shape into the script-contract router.
+        ...(DISCOVERY_TYPES.includes(i.type as DiscoveryType)
+          ? { type: i.type as DiscoveryType }
+          : {}),
         ...(Array.isArray(i.sources) ? { sources: i.sources.map(String) } : {}),
       }));
 

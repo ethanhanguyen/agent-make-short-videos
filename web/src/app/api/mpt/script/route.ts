@@ -7,6 +7,7 @@ import {
   BANNED_STYLE_RULE,
   HUMAN_DELIVERY_RULES,
   NARRATIVE_SYSTEM_PROMPT,
+  RANKING_SYSTEM_PROMPT,
   SAFETY_FRAMING_RULES,
   VARIANT_HINTS,
   composePromptBlocks,
@@ -16,6 +17,7 @@ import { checkPersonaAdherence, composePersonaBlock, parsePersona } from "@/lib/
 import { classifyTopicClaimDensity, classifyTopicRisk } from "@/lib/topicRisk";
 import {
   checkNarrativeScript,
+  checkRankingScript,
   insertParagraphPauses,
 } from "@/lib/scriptCheck";
 import { factLint, lintFabricatedPersona, scanScriptSafety } from "@/lib/scriptSafety";
@@ -33,7 +35,8 @@ export async function POST(req: NextRequest) {
     if (!body?.video_subject) {
       return NextResponse.json({ error: "video_subject is required" }, { status: 400 });
     }
-    const mode: ScriptMode = body.mode === "explainer" ? "explainer" : "narrative";
+    const mode: ScriptMode =
+      body.mode === "explainer" || body.mode === "ranking" ? body.mode : "narrative";
     const requestedParagraphs = Math.min(Math.max(Number(body.paragraph_number) || 1, 1), 10);
     const userPrompt = String(body.video_script_prompt ?? "").trim();
     // Version variants: an optional structural angle from a fixed allowlist
@@ -83,16 +86,23 @@ export async function POST(req: NextRequest) {
     }
 
     // Channel persona (Settings): user-authored voice + standing takes,
-    // injected system-side for narrative mode. Never dropped, never clamped
-    // away silently — composeSystemPrompt hard-guards the engine cap.
+    // injected system-side for both contracted modes (narrative + ranking).
+    // Never dropped, never clamped away silently — composeSystemPrompt
+    // hard-guards the engine cap. The explainer keeps the engine's default
+    // system prompt (persona rides as a user contract block instead).
     const persona = parsePersona(settings.persona);
     const personaBlock = composePersonaBlock(persona);
-    const systemPrompt =
+    const contractPrompt =
       mode === "narrative"
-        ? personaBlock
-          ? `${NARRATIVE_SYSTEM_PROMPT}\n\n${personaBlock}`
-          : NARRATIVE_SYSTEM_PROMPT
-        : "";
+        ? NARRATIVE_SYSTEM_PROMPT
+        : mode === "ranking"
+          ? RANKING_SYSTEM_PROMPT
+          : "";
+    const systemPrompt = contractPrompt
+      ? personaBlock
+        ? `${contractPrompt}\n\n${personaBlock}`
+        : contractPrompt
+      : "";
 
     // Discovery carry-through: the angle/heat that justified this topic should
     // inform the script, not be dropped when the idea was applied.
@@ -132,16 +142,16 @@ export async function POST(req: NextRequest) {
       // Narrative mode replaces the engine's generic explainer system prompt
       // wholesale (llm.py:908). Delivery rules live inside the narrative
       // prompt already, so they are not duplicated at the user level there.
-      ...(mode === "narrative" && systemPrompt ? { custom_system_prompt: systemPrompt } : {}),
+      ...(systemPrompt ? { custom_system_prompt: systemPrompt } : {}),
     });
     let script = r.data?.video_script ?? r.data?.response ?? "";
     // Deterministic breath pauses: the engine's format_response strips ALL
     // bracketed text from generated scripts (llm.py:979), so any tag the LLM
     // wrote is already gone by now — insert them here instead. Idempotent.
     script = insertParagraphPauses(script);
-    // Structural gate is narrative-only: explainer users did not opt into the
-    // beat contract, so paragraph-count messaging would be noise. The
-    // duration window stays meaningful for both, checked client-side.
+    // Structural gate is contract-modes-only: explainer users did not opt
+    // into a beat contract, so paragraph-count messaging would be noise. The
+    // duration window stays meaningful for all modes, checked client-side.
     const issues =
       mode === "narrative"
         ? checkNarrativeScript({
@@ -149,7 +159,13 @@ export async function POST(req: NextRequest) {
             requestedParagraphs,
             voiceRate: Number(body.voice_rate) || undefined,
           })
-        : [];
+        : mode === "ranking"
+          ? checkRankingScript({
+              script,
+              requestedParagraphs,
+              voiceRate: Number(body.voice_rate) || undefined,
+            })
+          : [];
     // Monetization-safety tier 1: deterministic scan (policy hits block the
     // render later, in the generate route; style hits warn). Language note:
     // the tell-lexicon and density rules only fire on Latin-script text, so

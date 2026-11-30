@@ -4,9 +4,12 @@ import {
   BANNED_STYLE_RULE,
   composePromptBlocks,
   composeUserScriptPrompt,
+  discoveryModeFor,
   NARRATIVE_SYSTEM_PROMPT,
   QUALITY_CRITERIA,
+  RANKING_SYSTEM_PROMPT,
   SAFETY_FRAMING_RULES,
+  SCRIPT_MODE_HINTS,
 } from "./scriptPrompts";
 import { ENGINE_MAX_SYSTEM_PROMPT_CHARS, ENGINE_MAX_SCRIPT_PROMPT_CHARS, USER_PROMPT_BUDGET_CHARS } from "./constants";
 
@@ -71,6 +74,44 @@ describe("NARRATIVE_SYSTEM_PROMPT — safety contract", () => {
     expect(NARRATIVE_SYSTEM_PROMPT).toContain("never present invented specifics as real measurements");
     // The rule names the exact failure shape it bans — the invented experiment.
     expect(SAFETY_FRAMING_RULES).toContain("I tested X for 30 days");
+  });
+
+  it("carries the ranking contract for listicle topics", () => {
+    expect(RANKING_SYSTEM_PROMPT).toContain("Short-Form Ranking Script Writer");
+    // the deliverable structure: count + criterion in the hook, named entries,
+    // #1 payoff — the exact shape the story contract could not express
+    expect(RANKING_SYSTEM_PROMPT).toContain("how many items are ranked AND the criterion");
+    expect(RANKING_SYSTEM_PROMPT).toContain("NAMING the item");
+    expect(RANKING_SYSTEM_PROMPT).toContain("reveal the #1 item");
+    // never invent rankings/test results — the fabricated-persona guard at
+    // the prompt layer, tuned to the ranking shape
+    expect(RANKING_SYSTEM_PROMPT).toContain("never invent test results, measurements or rankings");
+    // pipeline-safe constraints mirrored from the engine default
+    expect(RANKING_SYSTEM_PROMPT).toContain(SAFETY_FRAMING_RULES);
+    expect(RANKING_SYSTEM_PROMPT).toContain(BANNED_STYLE_RULE);
+  });
+
+  it("keeps every mode prompt inside the engine's system-prompt cap", () => {
+    for (const prompt of [NARRATIVE_SYSTEM_PROMPT, RANKING_SYSTEM_PROMPT]) {
+      expect(prompt.length).toBeLessThan(ENGINE_MAX_SYSTEM_PROMPT_CHARS - 1500);
+    }
+  });
+
+  it("routes discovery types to the right script contract", () => {
+    // ranking ideas get the ranking contract; everything else — including
+    // unknown/absent types from older discovery runs — keeps the story one
+    expect(discoveryModeFor("ranking")).toBe("ranking");
+    expect(discoveryModeFor("story")).toBe("narrative");
+    expect(discoveryModeFor("howto")).toBe("narrative");
+    expect(discoveryModeFor("news")).toBe("narrative");
+    expect(discoveryModeFor(undefined)).toBe("narrative");
+    expect(discoveryModeFor("garbage")).toBe("narrative");
+  });
+
+  it("documents every script mode for the picker", () => {
+    for (const mode of ["narrative", "ranking", "explainer"] as const) {
+      expect(SCRIPT_MODE_HINTS[mode].length).toBeGreaterThan(20);
+    }
   });
 
   it("stays inside the engine's 8000-char system-prompt cap even with persona headroom", () => {

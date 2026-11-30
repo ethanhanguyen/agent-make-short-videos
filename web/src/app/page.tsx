@@ -44,10 +44,13 @@ import {
   FOOTAGE_TERMS_HINT,
   QUALITY_CRITERIA,
   SCRIPT_MODE_HINTS,
+
+  discoveryModeFor,
   VARIANT_HINTS,
 } from "@/lib/scriptPrompts";
 import {
   checkNarrativeScript,
+  checkRankingScript,
   countParagraphs,
   isHookOnlyScript,
   scriptStartsWithHook,
@@ -1031,19 +1034,20 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
     [taskPhases],
   );
 
-  // Live structural gate for narrative scripts — recomputed on every edit
+  // Live structural gate for contracted scripts — recomputed on every edit
   // (pure, local), so warnings never go stale after the user changes the text.
   // A script that is exactly the staged hook is a topic-step artifact, not a
   // draft: one "generate the full script" hint instead of three length scolds.
   const scriptIssues = useMemo(() => {
-    if (scriptMode !== "narrative" || !script.trim()) return [];
+    if (scriptMode === "explainer" || !script.trim()) return [];
     const hook = appliedIdea?.idea.subject;
     if (hook && isHookOnlyScript(script, hook)) {
       return [
         "Only the staged hook is in the script — click Generate script to draft the full story around it.",
       ];
     }
-    return checkNarrativeScript({ script, requestedParagraphs: paragraphNumber, voiceRate });
+    const input = { script, requestedParagraphs: paragraphNumber, voiceRate };
+    return scriptMode === "ranking" ? checkRankingScript(input) : checkNarrativeScript(input);
   }, [script, scriptMode, paragraphNumber, voiceRate, appliedIdea]);
 
   // Live monetization-safety scan — recomputed on every edit, so the panel
@@ -1140,6 +1144,9 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
               setAppliedIdea(scored);
               setAppliedAsOf(asOf);
               setGroundContext(true);
+              // Shape routing: the idea's content type picks the script
+              // contract, so the user never has to know the modes exist.
+              setScriptMode(discoveryModeFor(scored.idea.type));
               setOpenStep("topic");
             }}
           />
@@ -1487,6 +1494,7 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
                 onChange={(v) => setScriptMode(v as ScriptMode)}
                 options={[
                   { value: "narrative", label: "Narrative story" },
+                  { value: "ranking", label: "Ranking / listicle" },
                   { value: "explainer", label: "Explainer" },
                 ]}
               />
@@ -1880,7 +1888,9 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
               hint={
                 scriptMode === "narrative"
                   ? "one paragraph = one story beat"
-                  : undefined
+                  : scriptMode === "ranking"
+                    ? "one paragraph = one ranked entry"
+                    : undefined
               }
             >
               Script paragraphs
@@ -1893,7 +1903,7 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
                 (_, i) => i + 1,
               ).map((n) => ({
                 value: String(n),
-                label: scriptMode === "narrative" ? `${n} beat${n > 1 ? "s" : ""}` : String(n),
+                label: scriptMode === "narrative" ? `${n} beat${n > 1 ? "s" : ""}` : scriptMode === "ranking" ? `${n} entr${n > 1 ? "ies" : "y"}` : String(n),
               }))}
             />
           </div>

@@ -229,6 +229,32 @@ describe("lintTitleHook", () => {
     expect(warnings.some((w) => w.includes("overlaps"))).toBe(true);
   });
 
+  it("accepts a ranked title whose script actually orders entries", () => {
+    expect(
+      lintTitleHook(
+        "The best AI tools ranked",
+        "Five tools, one criterion: hours given back. Coming in last, the video generator. At number two, the chatbot. Number one is the meeting notetaker nobody talks about.",
+      ),
+    ).toHaveLength(0);
+  });
+
+  it("flags a ranked title whose script never orders anything", () => {
+    const warnings = lintTitleHook(
+      "The best AI tools ranked",
+      "I tested a bunch of AI tools recently. The chatbot writes drafts fast. The notetaker writes summaries while you talk. Try timing your own week.",
+    );
+    expect(warnings.some((w) => w.includes("never orders anything"))).toBe(true);
+  });
+
+  it("does not demand ordering from non-ranking titles", () => {
+    expect(
+      lintTitleHook(
+        "How the Titanic sank in 1912",
+        "In 1912, the Titanic hit an iceberg and sank in under three hours. The crew never stood a chance.",
+      ),
+    ).toHaveLength(0);
+  });
+
   it("returns nothing on missing inputs", () => {
     expect(lintTitleHook("", "script text")).toHaveLength(0);
     expect(lintTitleHook("title", "")).toHaveLength(0);
