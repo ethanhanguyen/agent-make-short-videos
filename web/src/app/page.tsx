@@ -186,6 +186,12 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
   // True once the script text was touched by hand (generation, variant
   // promotion and hook inserts reset it) — drives the overwrite guard.
   const [scriptEdited, setScriptEdited] = useState(false);
+  // Generation-loop artifacts: the winner's deterministic score and the
+  // losing candidates (best-of-N), swappable until the script is hand-edited.
+  const [scriptScore, setScriptScore] = useState<number | null>(null);
+  const [alternates, setAlternates] = useState<
+    { variant: string | null; script: string; score: number }[]
+  >([]);
   const [confirmReplaceScript, setConfirmReplaceScript] = useState(false);
   // Last generation's prompt audit (what rode along to the engine, what the
   // 2000-char budget dropped) — surfaced in the co-pilot so budget drops are
@@ -602,6 +608,10 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
           // it as a second grounding lane (rankings need the entry-level
           // sources, not the title's phrasing).
           ...(appliedIdea ? { video_keyword: appliedIdea.idea.keyword } : {}),
+          // Best-of-N: three variant candidates generated in parallel and
+          // scored by the deterministic scorecard; the winner ships, the
+          // losers come back as viewable alternatives.
+          best_of_n: true,
         }),
       });
       const json = await r.json();
@@ -612,6 +622,8 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
         setScript(json.script);
         setScriptStatus("ready");
         setScriptEdited(false);
+        setScriptScore(json.scorecard?.score ?? null);
+        setAlternates(json.alternates ?? []);
         // Beat-aligned terms need beats; the first finished draft is the
         // first moment terms can be right. Fetch once, only when there are
         // no curated terms to protect. Explicit script: the closure still
@@ -624,7 +636,9 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
         setGroundingSourceCount(json.sources?.length ?? 0);
         setGroundAutoNote(
           json.ground_auto
-            ? `Research grounding auto-enabled — risky topic detected (${(json.risk_domains ?? []).join(", ")}).`
+            ? json.claim_dense
+              ? "Research grounding auto-enabled — claim-dense topic (rankings need real sources)."
+              : `Research grounding auto-enabled — risky topic detected (${(json.risk_domains ?? []).join(", ")}).`
             : null,
         );
         setCopilotProvenance(provenance);
@@ -1524,6 +1538,38 @@ export default function CreatePage() {  const [health, setHealth] = useState<Hea
                   ? " · hard-clamped (budget)"
                   : " · nothing dropped"}
             </p>
+          )}
+          {/* Generation-loop scorecard: the winner's deterministic score and
+              the losing candidates. Swap is disabled once the script is
+              hand-edited — an edit is work the swap must not clobber. */}
+          {scriptScore !== null && script.trim() && (
+            <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px]">
+              <span className={scriptScore >= 80 ? "text-ok" : "text-warn"}>
+                score {scriptScore}/100
+              </span>
+              {alternates.length > 0 &&
+                (scriptEdited ? (
+                  <span className="text-faint">alternatives hidden — you edited this draft</span>
+                ) : (
+                  alternates.map((alt, i) => (
+                    <button
+                      key={alt.variant ?? i}
+                      onClick={() => {
+                        setAlternates([
+                          ...alternates.filter((a) => a !== alt),
+                          { variant: null, script, score: scriptScore ?? 0 },
+                        ]);
+                        setScript(alt.script);
+                        setScriptScore(alt.score);
+                        window.scrollTo({ top: 0, behavior: "smooth" });
+                      }}
+                      className="text-muted underline-offset-2 hover:text-text hover:underline"
+                    >
+                      alt {i + 1} ({alt.score})
+                    </button>
+                  ))
+                ))}
+            </div>
           )}
           {scriptIssues.length > 0 && (
             <Alert tone="warn" className="mt-2">

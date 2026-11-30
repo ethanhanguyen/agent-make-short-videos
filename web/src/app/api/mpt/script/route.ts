@@ -22,9 +22,22 @@ import {
 } from "@/lib/scriptCheck";
 import { factLint, lintFabricatedPersona, scanScriptSafety } from "@/lib/scriptSafety";
 import { auditScript } from "@/lib/audit";
+import { SCRIPT_SCORE_ACCEPT, scoreScriptCandidate, type ScriptScorecard } from "@/lib/scriptScore";
 import { GROUNDING_BLOCK_MAX_CHARS } from "@/lib/constants";
 
 export const dynamic = "force-dynamic";
+
+/** Candidates per best-of-N round (the variant hints are the divergence axes
+ *  — the app path exposes no temperature knob). */
+const BEST_OF_N_CANDIDATES = 3;
+
+/** One generated+scored script candidate. */
+interface ScriptCandidate {
+  variantId: string | null;
+  script: string;
+  scorecard: ScriptScorecard;
+  composed: { prompt: string; droppedBlocks: string[]; hardClamped: boolean };
+}
 
 export async function POST(req: NextRequest) {
   const started = Date.now();
@@ -118,37 +131,148 @@ export async function POST(req: NextRequest) {
     // free-text tail, never the safety/persona contracts. Narrative mode
     // carries persona + safety inside the system prompt; explainer (engine
     // default system prompt) needs them as user blocks.
-    const { prompt: videoScriptPrompt, droppedBlocks, hardClamped } = composePromptBlocks({
-      contracts:
-        mode === "explainer"
-          ? [
-              { id: "persona", text: personaBlock },
-              { id: "safety", text: `${SAFETY_FRAMING_RULES} ${BANNED_STYLE_RULE}` },
-              { id: "delivery", text: HUMAN_DELIVERY_RULES },
-            ]
-          : [],
-      user: userPrompt,
-      grounding: groundingBlock,
-      // The composer clamps the whole prefixed block so the cap includes the
-      // "Why-now framing:" label itself.
-      context: contextHint ? `Why-now framing: ${contextHint}` : "",
-      variant: variant?.hint ?? "",
-    });
-    const r = await mpt.generateScript({
-      video_subject: subject.slice(0, 500),
-      video_language: body.video_language ?? "",
-      paragraph_number: requestedParagraphs,
-      video_script_prompt: videoScriptPrompt,
-      // Narrative mode replaces the engine's generic explainer system prompt
-      // wholesale (llm.py:908). Delivery rules live inside the narrative
-      // prompt already, so they are not duplicated at the user level there.
-      ...(systemPrompt ? { custom_system_prompt: systemPrompt } : {}),
-    });
-    let script = r.data?.video_script ?? r.data?.response ?? "";
-    // Deterministic breath pauses: the engine's format_response strips ALL
-    // bracketed text from generated scripts (llm.py:979), so any tag the LLM
-    // wrote is already gone by now — insert them here instead. Idempotent.
-    script = insertParagraphPauses(script);
+    const composeFor = (hint: string) =>
+      composePromptBlocks({
+        contracts:
+          mode === "explainer"
+            ? [
+                { id: "persona", text: personaBlock },
+                { id: "safety", text: `${SAFETY_FRAMING_RULES} ${BANNED_STYLE_RULE}` },
+                { id: "delivery", text: HUMAN_DELIVERY_RULES },
+              ]
+            : [],
+        user: userPrompt,
+        grounding: groundingBlock,
+        // The composer clamps the whole prefixed block so the cap includes the
+        // "Why-now framing:" label itself.
+        context: contextHint ? `Why-now framing: ${contextHint}` : "",
+        variant: hint,
+      });
+
+    // Generation loop: N parallel candidates scored by the deterministic
+    // scorecard, best ships; below the accept threshold, ONE revise round
+    // conditioned on the named failures (score-then-revise beats
+    // score-then-reroll: the revision is diagnosed, not re-rolled; more
+    // rounds drift into LLM-judging-itself). Default stays a single
+    // candidate — cost-neutral until the client opts in.
+    const voiceRate = Number(body.voice_rate) || undefined;
+    const bestOfN = body.best_of_n === true;
+    const candidateDefs: { id: string; hint: string }[] = bestOfN
+      ? VARIANT_HINTS.slice(0, BEST_OF_N_CANDIDATES).map((v) => ({ id: v.id, hint: v.hint }))
+      : [{ id: variant?.id ?? "", hint: variant?.hint ?? "" }];
+
+    const candidateResults = await Promise.allSettled(
+      candidateDefs.map(async (cand): Promise<ScriptCandidate> => {
+        const composed = composeFor(cand.hint);
+        const r = await mpt.generateScript({
+          video_subject: subject.slice(0, 500),
+          video_language: body.video_language ?? "",
+          paragraph_number: requestedParagraphs,
+          video_script_prompt: composed.prompt,
+          // Narrative/ranking replace the engine's generic explainer system
+          // prompt wholesale (llm.py:908). Delivery rules live inside the
+          // contract already, so they are not duplicated at the user level.
+          ...(systemPrompt ? { custom_system_prompt: systemPrompt } : {}),
+        });
+        let script = r.data?.video_script ?? r.data?.response ?? "";
+        // Deterministic breath pauses: the engine's format_response strips
+        // ALL bracketed text from generated scripts (llm.py:979), so any tag
+        // the LLM wrote is already gone by now — insert them here instead.
+        script = insertParagraphPauses(script);
+        const scorecard = scoreScriptCandidate({
+          script,
+          subject,
+          mode,
+          grounded,
+          groundingBlock,
+          requestedParagraphs,
+          voiceRate,
+        });
+        return { variantId: cand.id || null, script, scorecard, composed };
+      }),
+    );
+    const okCandidates = candidateResults.flatMap((r) =>
+      r.status === "fulfilled" ? [r.value] : [],
+    );
+    if (okCandidates.length === 0) {
+      // Every lane failed — surface the first rejection exactly as the
+      // single-candidate path did (the catch turns it into a 502).
+      throw (
+        candidateResults.find((r): r is PromiseRejectedResult => r.status === "rejected")?.reason ??
+        new Error("script generation failed")
+      );
+    }
+    // Highest deterministic score wins; ties keep the earlier candidate
+    // (VARIANT_HINTS order is the display order the UI would show anyway).
+    let best = okCandidates[0];
+    for (const c of okCandidates.slice(1)) {
+      if (c.scorecard.score > best.scorecard.score) best = c;
+    }
+
+    // One revise round when the winner misses the accept threshold: same
+    // blocks, user block carries the named failures as the fix list. The
+    // prior draft is deliberately NOT attached — the 2000-char engine cap
+    // would hard-clamp the failure list before the model reads it, and a
+    // diagnosed fresh draft beats a truncated edit.
+    let revised = false;
+    if (best.scorecard.score < SCRIPT_SCORE_ACCEPT && best.scorecard.failures.length > 0) {
+      const revisePrompt = composePromptBlocks({
+        contracts:
+          mode === "explainer"
+            ? [
+                { id: "persona", text: personaBlock },
+                { id: "safety", text: `${SAFETY_FRAMING_RULES} ${BANNED_STYLE_RULE}` },
+                { id: "delivery", text: HUMAN_DELIVERY_RULES },
+              ]
+            : [],
+        user: [
+          userPrompt,
+          "A previous draft of this script failed these checks — write a corrected script that passes every one of them, keeping what worked:",
+          ...best.scorecard.failures.map((f) => `- ${f}`),
+        ].join("\n"),
+        grounding: groundingBlock,
+        context: contextHint ? `Why-now framing: ${contextHint}` : "",
+        variant: "",
+      }).prompt;
+      try {
+        const r = await mpt.generateScript({
+          video_subject: subject.slice(0, 500),
+          video_language: body.video_language ?? "",
+          paragraph_number: requestedParagraphs,
+          video_script_prompt: revisePrompt,
+          ...(systemPrompt ? { custom_system_prompt: systemPrompt } : {}),
+        });
+        let revScript = r.data?.video_script ?? r.data?.response ?? "";
+        revScript = insertParagraphPauses(revScript);
+        const revScore = scoreScriptCandidate({
+          script: revScript,
+          subject,
+          mode,
+          grounded,
+          groundingBlock,
+          requestedParagraphs,
+          voiceRate,
+        });
+        // Only a strictly better revision replaces the winner — a revise
+        // round that regresses must not ship.
+        if (revScore.score > best.scorecard.score) {
+          best = {
+            variantId: best.variantId,
+            script: revScript,
+            scorecard: revScore,
+            composed: { prompt: revisePrompt, droppedBlocks: [], hardClamped: false },
+          };
+          revised = true;
+        }
+      } catch {
+        // Revise is best-effort: the scored winner ships regardless.
+      }
+    }
+
+    const script = best.script;
+    const videoScriptPrompt = best.composed.prompt;
+    const droppedBlocks = best.composed.droppedBlocks;
+    const hardClamped = best.composed.hardClamped;
     // Structural gate is contract-modes-only: explainer users did not opt
     // into a beat contract, so paragraph-count messaging would be noise. The
     // duration window stays meaningful for all modes, checked client-side.
@@ -215,7 +339,11 @@ export async function POST(req: NextRequest) {
           ? { prompt_dropped: [...droppedBlocks, ...(hardClamped ? ["hard_clamped"] : [])].join(",") }
           : {}),
         issues: issues.length,
-        ...(variant ? { variant: variant.id } : {}),
+        ...(best.variantId ? { variant: best.variantId } : {}),
+        // Generation-loop trail: candidate count, winning score, revise flag.
+        ...(bestOfN ? { best_of_n: candidateDefs.length } : {}),
+        script_score: best.scorecard.score,
+        ...(revised ? { revised: true } : {}),
         // Safety trail: deterministic scan + audit outcome, for the activity
         // log and (via the client) the pre-render panel.
         style_hits: safety.style.map((f) => f.rule).join(","),
@@ -232,7 +360,17 @@ export async function POST(req: NextRequest) {
       script,
       issues,
       mode,
-      variant: variant?.id ?? null,
+      variant: best.variantId,
+      // Deterministic scorecard for the winner — the co-pilot renders it and
+      // the activity log records it for regression tracking.
+      scorecard: best.scorecard,
+      // Losing candidates (best-of-N only): the "alternatives" browser's data.
+      alternates: bestOfN
+        ? okCandidates
+            .filter((c) => c !== best)
+            .map((c) => ({ variant: c.variantId, script: c.script, score: c.scorecard.score }))
+        : [],
+      revised,
       safety,
       factWarnings,
       audit,

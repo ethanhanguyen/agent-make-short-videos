@@ -170,7 +170,18 @@ export interface ScriptClaim {
   text: string;
   /** Contextual snippet for the warning message. */
   snippet: string;
+  /** Digit form for spelled-out numbers ("thirty days" → "30") so pack
+   *  matching accepts either spelling. */
+  digits?: string;
 }
+
+/** Spelled numbers → digit form (the range narration actually uses). */
+const SPELLED_NUMBERS: Record<string, number> = {
+  one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8,
+  nine: 9, ten: 10, eleven: 11, twelve: 12, twenty: 20, thirty: 30,
+  forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90,
+  hundred: 100,
+};
 
 const COMMON_PROPER_WORDS = new Set([
   "The", "This", "That", "There", "Then", "They", "These", "Those", "When",
@@ -190,11 +201,11 @@ const COMMON_PROPER_WORDS = new Set([
 export function extractClaims(script: string): ScriptClaim[] {
   const claims: ScriptClaim[] = [];
   const seen = new Set<string>();
-  const push = (kind: ScriptClaim["kind"], text: string, snippet: string) => {
+  const push = (kind: ScriptClaim["kind"], text: string, snippet: string, digits?: string) => {
     const key = `${kind}:${text.toLowerCase()}`;
     if (!seen.has(key)) {
       seen.add(key);
-      claims.push({ kind, text, snippet });
+      claims.push({ kind, text, snippet, ...(digits ? { digits } : {}) });
     }
   };
 
@@ -215,6 +226,17 @@ export function extractClaims(script: string): ScriptClaim[] {
     /\b(\$\s?\d[\d,.]*|\d[\d,.]*\s?(?:%|percent)|\b\d[\d,.]*\s?(?:million|billion|thousand|km|kg|mph|km\/h|feet|meters?|metres?|miles|tons?|hours?|days?|years?|people|deaths?|casualt(?:ies|y)))\b/gi;
   for (let m = numRe.exec(script); m; m = numRe.exec(script)) {
     push("number", m[1].trim(), around(m, script));
+  }
+
+  // Spelled number + unit ("thirty days", "four hours a week"): the exact
+  // shape LLM scripts use to dodge digit-based verification — same claim
+  // quality risk as "30 days", so it is extracted with its digit form for
+  // pack matching ("30" matches a pack that wrote "30 days").
+  const spelledRe =
+    /\b(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred)\s+(hours?|minutes?|seconds?|days?|weeks?|months?|years?|percent|%|people|dollars?|pounds?|miles|km|tons?|million|billion|thousand)\b/gi;
+  for (let m = spelledRe.exec(script); m; m = spelledRe.exec(script)) {
+    const digits = String(SPELLED_NUMBERS[m[1].toLowerCase()] ?? "");
+    push("number", m[0], around(m, script), digits || undefined);
   }
 
   // Proper nouns: consecutive Title-Case words, not sentence-initial, not
@@ -252,8 +274,8 @@ export function factLint(script: string, groundingText: string): string[] {
   const warnings: string[] = [];
   for (const claim of extractClaims(script)) {
     if (claim.kind === "number" || claim.kind === "year") {
-      const digits = claim.text.replace(/[^\d]/g, "");
-      if (digits && !pack.includes(digits)) {
+      const digits = claim.digits ?? claim.text.replace(/[^\d]/g, "");
+      if (digits && !pack.includes(digits) && !pack.includes(normalize(claim.text))) {
         warnings.push(
           `"${claim.text}" (${claim.snippet}) doesn't appear in your research — verify it or cut it.`,
         );
