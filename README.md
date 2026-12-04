@@ -1,5 +1,7 @@
 # Short Video Studio
 
+[![CI](https://github.com/ethanhanguyen/agent-make-short-videos/actions/workflows/ci.yml/badge.svg)](https://github.com/ethanhanguyen/agent-make-short-videos/actions/workflows/ci.yml)
+
 **Type a topic → get a finished short video.**
 
 A professional web UI on top of a [MoneyPrinterTurbo](https://github.com/harry0703/MoneyPrinterTurbo)
